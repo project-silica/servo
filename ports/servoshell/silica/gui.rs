@@ -29,6 +29,7 @@ use servo::{
     DeviceIndependentPixel, EmbedderControl, EmbedderControlId, Image, LoadStatus, PixelFormat,
     SimpleDialog, WebView, WebViewId,
 };
+use silica_sdk::{HeaderControl, Tile};
 use url::Url;
 
 use crate::running_app_state::{RunningAppState, UserInterfaceCommand};
@@ -52,6 +53,8 @@ pub struct SilicaGui {
     dark_theme: bool,
 
     toolbar_height: Length<f32, DeviceIndependentPixel>,
+    tab_strip_height: f32,
+    scale_factor: f32,
     location: String,
     location_dirty: bool,
     focus_location_requested: bool,
@@ -68,11 +71,24 @@ pub struct SilicaGui {
     active_dialog: Option<ActiveSimpleDialog>,
     clipboard_out: Option<String>,
     last_primitives: Vec<egui::epaint::ClippedPrimitive>,
+    /// The tile the window holds (draws Expand as Restore when maximized).
+    window_tile: Tile,
+    /// A window control clicked in the last frame, for the window to carry out.
+    window_control: Option<HeaderControl>,
+    /// AccessKit NodeIds of the four window controls rendered in the tab strip.
+    window_control_ids: [(HeaderControl, accesskit::NodeId); 4],
+    /// Latest AccessKit tree update produced by `egui` for the Silica A11y bridge.
+    last_accesskit_update: Option<accesskit::TreeUpdate>,
+    /// Fingerprint of `last_primitives` to detect when chrome visuals actually changed.
+    last_primitives_hash: u64,
+    /// Whether the `egui` tessellated chrome output changed in the last `run_frame`.
+    chrome_changed: bool,
 }
 
 impl SilicaGui {
     pub fn new(initial_url: &Url, dark_theme: bool) -> Self {
         let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         ctx.set_fonts(configure_silica_fonts());
         apply_theme(&ctx, dark_theme);
 
@@ -83,7 +99,9 @@ impl SilicaGui {
             pending_events: Vec::new(),
             modifiers: egui::Modifiers::NONE,
             dark_theme,
-            toolbar_height: Length::new(96.0),
+            toolbar_height: Length::new(0.0),
+            tab_strip_height: 0.0,
+            scale_factor: 1.0,
             location: initial_url.to_string(),
             location_dirty: false,
             focus_location_requested: false,
@@ -99,15 +117,56 @@ impl SilicaGui {
             active_dialog: None,
             clipboard_out: None,
             last_primitives: Vec::new(),
+            window_tile: Tile::Floating,
+            window_control: None,
+            window_control_ids: [
+                (HeaderControl::Minimize, accesskit::NodeId(0)),
+                (HeaderControl::Split, accesskit::NodeId(0)),
+                (HeaderControl::Expand, accesskit::NodeId(0)),
+                (HeaderControl::Close, accesskit::NodeId(0)),
+            ],
+            last_accesskit_update: None,
+            last_primitives_hash: 0,
+            chrome_changed: true,
         }
     }
 
-    pub fn toolbar_height(&self) -> f32 {
-        self.toolbar_height.get()
+    /// Toolbar height in physical pixels (derived from `egui` layout; zero magic constants).
+    pub fn toolbar_height_px(&self) -> u32 {
+        (self.toolbar_height.get() * self.scale_factor)
+            .round()
+            .max(0.0) as u32
     }
 
-    pub fn is_in_chrome(&self, y: f32) -> bool {
-        self.active_dialog.is_some() || y < self.toolbar_height.get()
+    /// Tab strip height in physical pixels (for `Surface::set_glass_regions`).
+    pub fn tab_strip_height_px(&self) -> u32 {
+        (self.tab_strip_height * self.scale_factor)
+            .round()
+            .max(0.0) as u32
+    }
+
+    pub fn toolbar_height(&self) -> f32 {
+        self.toolbar_height.get() * self.scale_factor
+    }
+
+    pub fn is_in_chrome(&self, y_px: f32) -> bool {
+        self.active_dialog.is_some() || y_px < self.toolbar_height()
+    }
+
+    pub fn has_pending_events(&self) -> bool {
+        !self.pending_events.is_empty() || self.focus_location_requested
+    }
+
+    pub fn window_control_ids(&self) -> [(HeaderControl, accesskit::NodeId); 4] {
+        self.window_control_ids
+    }
+
+    pub fn take_accesskit_update(&mut self) -> Option<accesskit::TreeUpdate> {
+        self.last_accesskit_update.take()
+    }
+
+    pub fn chrome_changed(&self) -> bool {
+        self.chrome_changed
     }
 
     pub fn chrome_wants_keyboard(&self) -> bool {
@@ -126,6 +185,15 @@ impl SilicaGui {
                 m.surrender_focus(id);
             }
         });
+    }
+
+    pub fn set_window_tile(&mut self, tile: Tile) {
+        self.window_tile = tile;
+    }
+
+    /// The window control clicked since the last call, if any.
+    pub fn take_window_control(&mut self) -> Option<HeaderControl> {
+        self.window_control.take()
     }
 
     pub fn set_dark_theme(&mut self, dark: bool) {
@@ -231,19 +299,27 @@ impl SilicaGui {
         }
     }
 
-    /// Run one `egui` layout/input pass, resize the active `WebView` to the content rect below
-    /// the chrome, apply texture deltas, and store tessellated primitives for painting.
+    /// Run one `egui` layout/input pass at physical size `(width, height)` and HiDPI
+    /// `scale_factor`, apply texture deltas, capture AccessKit output, and store
+    /// tessellated primitives for painting.
     pub fn run_frame(
         &mut self,
         width: u32,
         height: u32,
+        scale_factor: f32,
         state: &Rc<RunningAppState>,
         window: &ServoShellWindow,
     ) {
+        let ppp = scale_factor.clamp(1.0, 4.0);
+        self.scale_factor = ppp;
+        self.ctx.set_pixels_per_point(ppp);
+        let logical_w = (width as f32) / ppp;
+        let logical_h = (height as f32) / ppp;
+
         let raw_input = RawInput {
             screen_rect: Some(Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(width as f32, height as f32),
+                egui::vec2(logical_w, logical_h),
             )),
             time: Some(self.start_time.elapsed().as_secs_f64()),
             events: std::mem::take(&mut self.pending_events),
@@ -251,13 +327,14 @@ impl SilicaGui {
         };
 
         let mut new_toolbar_height = self.toolbar_height.get();
-        let mut content_size = (width.max(1), height.saturating_sub(96).max(1));
+        let mut new_tab_strip_height = self.tab_strip_height;
         let mut bookmark_nav: Option<String> = None;
         let mut bookmark_new_tab: Option<String> = None;
         let mut bookmark_remove: Option<String> = None;
         let mut toggle_star = false;
         let mut zoom_delta: i32 = 0;
         let mut zoom_reset = false;
+        let mut ctrl_ids = self.window_control_ids;
 
         let active_url = window
             .active_webview()
@@ -269,32 +346,71 @@ impl SilicaGui {
             let ctx = ui.ctx().clone();
             load_pending_favicons(&ctx, window, &mut self.favicon_textures);
 
-            // 1. Tab Strip (real upstream ServoShell multi-tab bar with favicons, close X, + new tab)
+            // 1. Tab Strip: translucent over Silica optical glass backdrop with tile-aware
+            //    corners (rounded when floating, square when tiled/maximized).
+            let glass_tint = if self.dark_theme {
+                Color32::from_rgba_unmultiplied(0x1E, 0x20, 0x24, 0xCC)
+            } else {
+                Color32::from_rgba_unmultiplied(0xF6, 0xF4, 0xF4, 0xD4)
+            };
+            let top_corners = if self.window_tile == Tile::Floating {
+                egui::CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }
+            } else {
+                egui::CornerRadius::ZERO
+            };
             let tabs_frame = egui::Frame::default()
-                .fill(ui.style().visuals.extreme_bg_color)
+                .fill(glass_tint)
+                .corner_radius(top_corners)
                 .inner_margin(egui::Margin::symmetric(6, 4));
-            Panel::top("tabs").frame(tabs_frame).show(ui, |ui| {
-                egui::ScrollArea::horizontal()
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for (id, webview) in window.webviews() {
-                                let favicon = self
-                                    .favicon_textures
-                                    .get(&id)
-                                    .map(|(_, tex)| *tex);
-                                draw_browser_tab(ui, window, webview, favicon);
-                            }
-                            if ui
-                                .add(toolbar_button("+"))
-                                .on_hover_text("New Tab (Ctrl+T)")
-                                .clicked()
-                            {
-                                window.queue_user_interface_command(UserInterfaceCommand::NewWebView);
-                            }
-                        });
+            let window_tile = self.window_tile;
+            let mut window_control = None;
+            let tabs_resp = Panel::top("tabs").frame(tabs_frame).show(ui, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    for (idx, control) in [
+                        (3, HeaderControl::Close),
+                        (2, HeaderControl::Expand),
+                        (1, HeaderControl::Split),
+                        (0, HeaderControl::Minimize),
+                    ] {
+                        let resp = window_control_button(ui, control, window_tile);
+                        ctrl_ids[idx] = (control, resp.id.accesskit_id());
+                        if resp.clicked() {
+                            window_control = Some(control);
+                        }
+                    }
+                    ui.add_space(8.0);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        egui::ScrollArea::horizontal()
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                            )
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    for (id, webview) in window.webviews() {
+                                        let favicon = self
+                                            .favicon_textures
+                                            .get(&id)
+                                            .map(|(_, tex)| *tex);
+                                        draw_browser_tab(ui, window, webview, favicon);
+                                    }
+                                    if ui
+                                        .add(toolbar_button("+"))
+                                        .on_hover_text("New Tab (Ctrl+T)")
+                                        .clicked()
+                                    {
+                                        window.queue_user_interface_command(
+                                            UserInterfaceCommand::NewWebView,
+                                        );
+                                    }
+                                });
+                            });
                     });
+                });
             });
+            new_tab_strip_height = tabs_resp.response.rect.max.y;
+            if window_control.is_some() {
+                self.window_control = window_control;
+            }
 
             // 2. Navigation Toolbar (Back, Forward, Reload/Stop, Omnibox, Bookmark Star, Zoom, Experimental)
             let nav_frame = egui::Frame::default()
@@ -468,12 +584,6 @@ impl SilicaGui {
             });
             new_toolbar_height = bm_resp.response.rect.max.y;
 
-            let webview_rect = ui.available_rect_before_wrap();
-            content_size = (
-                webview_rect.width().max(1.0) as u32,
-                webview_rect.height().max(1.0) as u32,
-            );
-
             // 4. Active JS Dialog (alert / confirm / prompt)
             if let Some(active) = &mut self.active_dialog {
                 let mut close_action: Option<bool> = None;
@@ -546,7 +656,7 @@ impl SilicaGui {
                 if !status.is_empty() {
                     egui::Area::new(Id::unique("status_bar"))
                         .order(Order::Foreground)
-                        .fixed_pos(egui::pos2(4.0, (height as f32 - 22.0).max(new_toolbar_height)))
+                        .fixed_pos(egui::pos2(4.0, (logical_h - 22.0).max(new_toolbar_height)))
                         .show(&ctx, |ui| {
                             egui::Frame::popup(ui.style()).show(ui, |ui| {
                                 ui.add(Label::new(
@@ -559,6 +669,8 @@ impl SilicaGui {
         });
 
         self.toolbar_height = Length::new(new_toolbar_height);
+        self.tab_strip_height = new_tab_strip_height;
+        self.window_control_ids = ctrl_ids;
         self.chrome_has_keyboard_focus = self.ctx.egui_wants_keyboard_input();
 
         if toggle_star {
@@ -594,9 +706,10 @@ impl SilicaGui {
             }
         }
 
-        // Resize active WebView whenever the viewport below the chrome changed.
+        // Resize active WebView whenever the physical viewport below the chrome changed.
         if let Some(webview) = window.active_webview() {
-            let target = PhysicalSize::new(content_size.0, content_size.1);
+            let tb_px = self.toolbar_height_px();
+            let target = PhysicalSize::new(width.max(1), height.saturating_sub(tb_px).max(1));
             let cur = webview.size();
             if cur.width as u32 != target.width || cur.height as u32 != target.height {
                 webview.resize(target);
@@ -610,21 +723,121 @@ impl SilicaGui {
             }
         }
 
+        if let Some(ak) = full_output.platform_output.accesskit_update {
+            self.last_accesskit_update = Some(ak);
+        }
+
+        let textures_changed = !full_output.textures_delta.is_empty();
         self.rasterizer.apply_textures_delta(&full_output.textures_delta);
-        self.last_primitives = self
+        let primitives = self
             .ctx
             .tessellate(full_output.shapes, full_output.pixels_per_point);
+        let prim_hash = fingerprint_primitives(&primitives);
+        self.chrome_changed = textures_changed || prim_hash != self.last_primitives_hash;
+        self.last_primitives_hash = prim_hash;
+        self.last_primitives = primitives;
     }
 
     /// Paint the latest tessellated `egui` chrome onto `dst_bgra` (`width x height`).
     pub fn paint(&self, dst_bgra: &mut [u8], width: u32, height: u32) {
         self.rasterizer
-            .paint(dst_bgra, width, height, 1.0, &self.last_primitives);
+            .paint(dst_bgra, width, height, self.scale_factor, &self.last_primitives);
     }
+}
+
+fn fingerprint_primitives(primitives: &[egui::epaint::ClippedPrimitive]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mix = |h: &mut u64, v: u64| {
+        *h ^= v;
+        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    mix(&mut h, primitives.len() as u64);
+    for p in primitives {
+        mix(&mut h, p.clip_rect.min.x.to_bits() as u64);
+        mix(&mut h, p.clip_rect.min.y.to_bits() as u64);
+        mix(&mut h, p.clip_rect.max.x.to_bits() as u64);
+        mix(&mut h, p.clip_rect.max.y.to_bits() as u64);
+        if let egui::epaint::Primitive::Mesh(mesh) = &p.primitive {
+            mix(&mut h, mesh.indices.len() as u64);
+            mix(&mut h, mesh.vertices.len() as u64);
+            for v in &mesh.vertices {
+                mix(&mut h, v.pos.x.to_bits() as u64);
+                mix(&mut h, v.pos.y.to_bits() as u64);
+                let [r, g, b, a] = v.color.to_array();
+                mix(&mut h, u32::from_le_bytes([r, g, b, a]) as u64);
+            }
+        }
+    }
+    h
 }
 
 fn toolbar_button(text: &str) -> Button<'_> {
     Button::new(text).frame(false).min_size(Vec2::new(22.0, 22.0))
+}
+
+/// One of the four Silica window controls, drawn as a vector glyph so it
+/// needs no font coverage: Minimize (bar), Split (halved square), Expand
+/// (square; two offset squares to restore a maximized window), Close (cross).
+fn window_control_button(ui: &mut egui::Ui, control: HeaderControl, tile: Tile) -> egui::Response {
+    let label = match control {
+        HeaderControl::Minimize => "Minimize",
+        HeaderControl::Split => "Tile Left / Right",
+        HeaderControl::Expand if tile == Tile::Maximized => "Restore",
+        HeaderControl::Expand => "Maximize",
+        HeaderControl::Close => "Close Window",
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(28.0, 22.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals();
+        let hovered = response.hovered();
+        let close = control == HeaderControl::Close;
+        let bg = match (hovered, close) {
+            (true, true) => Color32::from_rgb(0xD9, 0x3F, 0x3F),
+            (true, false) => visuals.widgets.hovered.weak_bg_fill,
+            (false, _) => visuals.extreme_bg_color,
+        };
+        if hovered {
+            ui.painter().rect_filled(rect, 4.0, bg);
+        }
+        let color = if hovered && close {
+            Color32::WHITE
+        } else {
+            visuals.text_color()
+        };
+        let stroke = egui::Stroke::new(1.25, color);
+        let painter = ui.painter();
+        let c = rect.center();
+        let r = 4.5;
+        let square = Rect::from_center_size(c, Vec2::splat(2.0 * r));
+        match control {
+            HeaderControl::Minimize => {
+                painter.line_segment([egui::pos2(c.x - r, c.y), egui::pos2(c.x + r, c.y)], stroke);
+            },
+            HeaderControl::Split => {
+                painter.rect_stroke(square, 1.0, stroke, egui::StrokeKind::Inside);
+                painter.line_segment(
+                    [egui::pos2(c.x, square.min.y), egui::pos2(c.x, square.max.y)],
+                    stroke,
+                );
+            },
+            HeaderControl::Expand if tile == Tile::Maximized => {
+                let back = square.translate(Vec2::new(1.5, -1.5)).shrink(1.0);
+                let front = square.translate(Vec2::new(-1.0, 1.0)).shrink(1.0);
+                painter.rect_stroke(back, 1.0, stroke, egui::StrokeKind::Inside);
+                painter.rect_filled(front, 1.0, bg);
+                painter.rect_stroke(front, 1.0, stroke, egui::StrokeKind::Inside);
+            },
+            HeaderControl::Expand => {
+                painter.rect_stroke(square, 1.0, stroke, egui::StrokeKind::Inside);
+            },
+            HeaderControl::Close => {
+                painter.line_segment([square.left_top(), square.right_bottom()], stroke);
+                painter.line_segment([square.right_top(), square.left_bottom()], stroke);
+            },
+        }
+    }
+    response.on_hover_text(label)
 }
 
 fn truncate_with_ellipsis(input: &str, max_length: usize) -> String {

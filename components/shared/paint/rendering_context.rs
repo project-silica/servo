@@ -985,15 +985,18 @@ fn print_diagnostics_information_on_context_creation_failure(
 
 /// Software WebRender rendering context backed directly by Mozilla `swgl` for Silica.
 ///
-/// Renders WebRender output directly into a BGRA8888 pixel buffer with zero
-/// X11/Wayland/EGL/Mesa dependencies, ready to blit directly into a lent
-/// `silica.ui.Surface` `Frame`.
+/// Renders WebRender output directly into a caller-provided BGRA8888 pixel buffer
+/// (the acquired back buffer of a `silica.ui.Surface`) in top-down display order
+/// (`surface_origin_is_top_left = true`) with zero private framebuffer copy and zero
+/// X11/Wayland/EGL/Mesa dependencies.
 #[cfg(target_os = "silica")]
 pub struct SilicaRenderingContext {
     swgl: Rc<swgl::Context>,
     glow_gl: Arc<glow::Context>,
     size: Cell<PhysicalSize<u32>>,
-    pixels: RefCell<Vec<u32>>,
+    /// 1x1 scratch pixel bound whenever no external lent surface buffer is active,
+    /// ensuring `swgl` never retains a dangling pointer between frames.
+    scratch_pixel: RefCell<Box<[u32; 1]>>,
     refresh_driver: Option<Rc<dyn RefreshDriver>>,
 }
 
@@ -1001,6 +1004,261 @@ pub struct SilicaRenderingContext {
 impl Drop for SilicaRenderingContext {
     fn drop(&mut self) {
         self.swgl.destroy();
+    }
+}
+
+#[cfg(target_os = "silica")]
+#[expect(unsafe_code)]
+mod swgl_symbols {
+    use std::ffi::{c_char, c_void};
+
+    #[allow(dead_code)]
+    unsafe extern "C" {
+        fn ActiveTexture(texture: u32);
+        fn AttachShader(program: u32, shader: u32);
+        fn BeginQuery(target: u32, id: u32);
+        fn BindAttribLocation(program: u32, index: u32, name: *const c_char);
+        fn BindBuffer(target: u32, buffer: u32);
+        fn BindFramebuffer(target: u32, fb: u32);
+        fn BindRenderbuffer(target: u32, rb: u32);
+        fn BindTexture(target: u32, texture: u32);
+        fn BindVertexArray(vao: u32);
+        fn BlendColor(r: f32, g: f32, b: f32, a: f32);
+        fn BlendEquation(mode: u32);
+        fn BlendFunc(srgb: u32, drgb: u32, sa: u32, da: u32);
+        fn BlitFramebuffer(
+            sx0: i32,
+            sy0: i32,
+            sx1: i32,
+            sy1: i32,
+            dx0: i32,
+            dy0: i32,
+            dx1: i32,
+            dy1: i32,
+            mask: u32,
+            filter: u32,
+        );
+        fn BufferData(target: u32, size: isize, data: *const c_void, usage: u32);
+        fn BufferSubData(target: u32, offset: isize, size: isize, data: *const c_void);
+        fn CheckFramebufferStatus(target: u32) -> u32;
+        fn Clear(mask: u32);
+        fn ClearColor(r: f32, g: f32, b: f32, a: f32);
+        fn ClearDepth(depth: f64);
+        fn CopyTexSubImage2D(
+            target: u32,
+            level: i32,
+            xoff: i32,
+            yoff: i32,
+            x: i32,
+            y: i32,
+            w: i32,
+            h: i32,
+        );
+        fn CreateProgram() -> u32;
+        fn CreateShader(ty: u32) -> u32;
+        fn DepthFunc(func: u32);
+        fn DepthMask(flag: u8);
+        fn Disable(cap: u32);
+        fn DrawElementsInstanced(
+            mode: u32,
+            count: i32,
+            ty: u32,
+            offset: isize,
+            primcount: i32,
+        );
+        fn Enable(cap: u32);
+        fn EnableVertexAttribArray(index: u32);
+        fn EndQuery(target: u32);
+        fn Finish();
+        fn FramebufferRenderbuffer(target: u32, attachment: u32, rb_target: u32, rb: u32);
+        fn FramebufferTexture2D(target: u32, attachment: u32, textarget: u32, tex: u32, level: i32);
+        fn GenBuffers(n: i32, result: *mut u32);
+        fn GenFramebuffers(n: i32, result: *mut u32);
+        fn GenQueries(n: i32, result: *mut u32);
+        fn GenRenderbuffers(n: i32, result: *mut u32);
+        fn GenTextures(n: i32, result: *mut u32);
+        fn GenVertexArrays(n: i32, result: *mut u32);
+        fn GenerateMipmap(target: u32);
+        fn GetAttribLocation(program: u32, name: *const c_char) -> i32;
+        fn GetBooleanv(pname: u32, params: *mut u8);
+        fn GetError() -> u32;
+        fn GetIntegerv(pname: u32, params: *mut i32);
+        fn GetQueryObjectui64v(id: u32, pname: u32, params: *mut u64);
+        fn GetString(name: u32) -> *const c_char;
+        fn GetStringi(name: u32, index: u32) -> *const c_char;
+        fn GetUniformLocation(program: u32, name: *const c_char) -> i32;
+        fn InvalidateFramebuffer(target: u32, num_attachments: i32, attachments: *const u32);
+        fn LinkProgram(program: u32);
+        fn MapBuffer(target: u32, access: u32) -> *mut c_void;
+        fn MapBufferRange(target: u32, offset: isize, len: isize, access: u32) -> *mut c_void;
+        fn PixelStorei(name: u32, param: i32);
+        fn ReadPixels(x: i32, y: i32, w: i32, h: i32, fmt: u32, ty: u32, data: *mut c_void);
+        fn RenderbufferStorage(target: u32, internalformat: u32, w: i32, h: i32);
+        fn SetScissor(x: i32, y: i32, w: i32, h: i32);
+        fn SetViewport(x: i32, y: i32, w: i32, h: i32);
+        fn TexImage2D(
+            target: u32,
+            level: i32,
+            internalformat: i32,
+            w: i32,
+            h: i32,
+            border: i32,
+            fmt: u32,
+            ty: u32,
+            data: *const c_void,
+        );
+        fn TexParameteri(target: u32, pname: u32, param: i32);
+        fn TexStorage2D(target: u32, levels: i32, internalformat: u32, w: i32, h: i32);
+        fn TexSubImage2D(
+            target: u32,
+            level: i32,
+            xoff: i32,
+            yoff: i32,
+            w: i32,
+            h: i32,
+            fmt: u32,
+            ty: u32,
+            data: *const c_void,
+        );
+        fn Uniform1i(location: i32, v0: i32);
+        fn Uniform4fv(location: i32, count: i32, value: *const f32);
+        fn UniformMatrix4fv(location: i32, count: i32, transpose: u8, value: *const f32);
+        fn UnmapBuffer(target: u32) -> u8;
+        fn UseProgram(program: u32);
+        fn VertexAttribDivisor(index: u32, divisor: u32);
+        fn VertexAttribIPointer(index: u32, size: i32, ty: u32, stride: i32, offset: isize);
+        fn VertexAttribPointer(
+            index: u32,
+            size: i32,
+            ty: u32,
+            normalized: u8,
+            stride: i32,
+            offset: isize,
+        );
+        fn DeleteBuffer(n: u32);
+        fn DeleteFramebuffer(n: u32);
+        fn DeleteRenderbuffer(n: u32);
+        fn DeleteTexture(n: u32);
+    }
+
+    unsafe extern "C" fn delete_buffers(n: i32, ids: *const u32) {
+        if ids.is_null() || n <= 0 {
+            return;
+        }
+        for i in 0..n as usize {
+            unsafe { DeleteBuffer(*ids.add(i)) };
+        }
+    }
+    unsafe extern "C" fn delete_framebuffers(n: i32, ids: *const u32) {
+        if ids.is_null() || n <= 0 {
+            return;
+        }
+        for i in 0..n as usize {
+            unsafe { DeleteFramebuffer(*ids.add(i)) };
+        }
+    }
+    unsafe extern "C" fn delete_renderbuffers(n: i32, ids: *const u32) {
+        if ids.is_null() || n <= 0 {
+            return;
+        }
+        for i in 0..n as usize {
+            unsafe { DeleteRenderbuffer(*ids.add(i)) };
+        }
+    }
+    unsafe extern "C" fn delete_textures(n: i32, ids: *const u32) {
+        if ids.is_null() || n <= 0 {
+            return;
+        }
+        for i in 0..n as usize {
+            unsafe { DeleteTexture(*ids.add(i)) };
+        }
+    }
+    unsafe extern "C" fn blend_func_2(sfactor: u32, dfactor: u32) {
+        unsafe { BlendFunc(sfactor, dfactor, sfactor, dfactor) };
+    }
+    unsafe extern "C" fn flush_via_finish() {
+        unsafe { Finish() };
+    }
+
+    /// Resolve a standard OpenGL entry point name to the real linked `swgl` C symbol.
+    pub fn load_proc(name: &str) -> *const c_void {
+        match name {
+            "glActiveTexture" => ActiveTexture as *const c_void,
+            "glAttachShader" => AttachShader as *const c_void,
+            "glBeginQuery" => BeginQuery as *const c_void,
+            "glBindAttribLocation" => BindAttribLocation as *const c_void,
+            "glBindBuffer" => BindBuffer as *const c_void,
+            "glBindFramebuffer" => BindFramebuffer as *const c_void,
+            "glBindRenderbuffer" => BindRenderbuffer as *const c_void,
+            "glBindTexture" => BindTexture as *const c_void,
+            "glBindVertexArray" => BindVertexArray as *const c_void,
+            "glBlendColor" => BlendColor as *const c_void,
+            "glBlendEquation" => BlendEquation as *const c_void,
+            "glBlendFunc" => blend_func_2 as *const c_void,
+            "glBlendFuncSeparate" => BlendFunc as *const c_void,
+            "glBlitFramebuffer" => BlitFramebuffer as *const c_void,
+            "glBufferData" => BufferData as *const c_void,
+            "glBufferSubData" => BufferSubData as *const c_void,
+            "glCheckFramebufferStatus" => CheckFramebufferStatus as *const c_void,
+            "glClear" => Clear as *const c_void,
+            "glClearColor" => ClearColor as *const c_void,
+            "glClearDepth" => ClearDepth as *const c_void,
+            "glCopyTexSubImage2D" => CopyTexSubImage2D as *const c_void,
+            "glCreateProgram" => CreateProgram as *const c_void,
+            "glCreateShader" => CreateShader as *const c_void,
+            "glDeleteBuffers" => delete_buffers as *const c_void,
+            "glDeleteFramebuffers" => delete_framebuffers as *const c_void,
+            "glDeleteRenderbuffers" => delete_renderbuffers as *const c_void,
+            "glDeleteTextures" => delete_textures as *const c_void,
+            "glDepthFunc" => DepthFunc as *const c_void,
+            "glDepthMask" => DepthMask as *const c_void,
+            "glDisable" => Disable as *const c_void,
+            "glDrawElementsInstanced" => DrawElementsInstanced as *const c_void,
+            "glEnable" => Enable as *const c_void,
+            "glEnableVertexAttribArray" => EnableVertexAttribArray as *const c_void,
+            "glEndQuery" => EndQuery as *const c_void,
+            "glFinish" => Finish as *const c_void,
+            "glFlush" => flush_via_finish as *const c_void,
+            "glFramebufferRenderbuffer" => FramebufferRenderbuffer as *const c_void,
+            "glFramebufferTexture2D" => FramebufferTexture2D as *const c_void,
+            "glGenBuffers" => GenBuffers as *const c_void,
+            "glGenFramebuffers" => GenFramebuffers as *const c_void,
+            "glGenQueries" => GenQueries as *const c_void,
+            "glGenRenderbuffers" => GenRenderbuffers as *const c_void,
+            "glGenTextures" => GenTextures as *const c_void,
+            "glGenVertexArrays" => GenVertexArrays as *const c_void,
+            "glGenerateMipmap" => GenerateMipmap as *const c_void,
+            "glGetAttribLocation" => GetAttribLocation as *const c_void,
+            "glGetBooleanv" => GetBooleanv as *const c_void,
+            "glGetError" => GetError as *const c_void,
+            "glGetIntegerv" => GetIntegerv as *const c_void,
+            "glGetQueryObjectui64v" => GetQueryObjectui64v as *const c_void,
+            "glGetString" => GetString as *const c_void,
+            "glGetStringi" => GetStringi as *const c_void,
+            "glGetUniformLocation" => GetUniformLocation as *const c_void,
+            "glInvalidateFramebuffer" => InvalidateFramebuffer as *const c_void,
+            "glLinkProgram" => LinkProgram as *const c_void,
+            "glMapBuffer" => MapBuffer as *const c_void,
+            "glMapBufferRange" => MapBufferRange as *const c_void,
+            "glPixelStorei" => PixelStorei as *const c_void,
+            "glReadPixels" => ReadPixels as *const c_void,
+            "glRenderbufferStorage" => RenderbufferStorage as *const c_void,
+            "glScissor" => SetScissor as *const c_void,
+            "glTexImage2D" => TexImage2D as *const c_void,
+            "glTexParameteri" => TexParameteri as *const c_void,
+            "glTexStorage2D" => TexStorage2D as *const c_void,
+            "glTexSubImage2D" => TexSubImage2D as *const c_void,
+            "glUniform1i" => Uniform1i as *const c_void,
+            "glUniform4fv" => Uniform4fv as *const c_void,
+            "glUniformMatrix4fv" => UniformMatrix4fv as *const c_void,
+            "glUnmapBuffer" => UnmapBuffer as *const c_void,
+            "glUseProgram" => UseProgram as *const c_void,
+            "glVertexAttribDivisor" => VertexAttribDivisor as *const c_void,
+            "glVertexAttribIPointer" => VertexAttribIPointer as *const c_void,
+            "glVertexAttribPointer" => VertexAttribPointer as *const c_void,
+            "glViewport" => SetViewport as *const c_void,
+            _ => std::ptr::null(),
+        }
     }
 }
 
@@ -1016,84 +1274,69 @@ impl SilicaRenderingContext {
         let swgl = Rc::new(swgl::Context::create());
         swgl.make_current();
 
-        let mut pixels = vec![0xFFFF_FFFFu32; (width as usize) * (height as usize)];
+        let mut scratch_pixel = Box::new([0xFFFF_FFFFu32; 1]);
         swgl.init_default_framebuffer(
             0,
             0,
-            width as i32,
-            height as i32,
-            (width * 4) as i32,
-            pixels.as_mut_ptr() as *mut std::ffi::c_void,
+            1,
+            1,
+            4,
+            scratch_pixel.as_mut_ptr() as *mut std::ffi::c_void,
         );
 
-        unsafe extern "C" fn dummy_get_string(name: u32) -> *const u8 {
-            match name {
-                0x1F02 => c"3.2 Software WebRender (Silica)".as_ptr() as *const u8,
-                _ => c"".as_ptr() as *const u8,
-            }
-        }
-        unsafe extern "C" fn dummy_get_integerv(_pname: u32, data: *mut i32) {
-            if !data.is_null() {
-                unsafe { *data = 0 };
-            }
-        }
-        unsafe extern "C" fn dummy_get_stringi(_name: u32, _index: u32) -> *const u8 {
-            c"".as_ptr() as *const u8
-        }
-        unsafe extern "C" fn dummy_get_error() -> u32 {
-            0
-        }
-
-        let glow_gl = unsafe {
-            glow::Context::from_loader_function(|name| match name {
-                "glGetString" => dummy_get_string as *const std::ffi::c_void,
-                "glGetIntegerv" => dummy_get_integerv as *const std::ffi::c_void,
-                "glGetStringi" => dummy_get_stringi as *const std::ffi::c_void,
-                "glGetError" => dummy_get_error as *const std::ffi::c_void,
-                _ => std::ptr::null(),
-            })
-        };
+        let glow_gl = unsafe { glow::Context::from_loader_function(swgl_symbols::load_proc) };
 
         Ok(Self {
             swgl,
             glow_gl: Arc::new(glow_gl),
             size: Cell::new(PhysicalSize::new(width, height)),
-            pixels: RefCell::new(pixels),
+            scratch_pixel: RefCell::new(scratch_pixel),
             refresh_driver,
         })
     }
 
-    /// Blit the rendered BGRA8888 viewport into a destination BGRA8888 surface
-    /// starting at `(dst_x, dst_y)` with stride `dst_stride_px` (in u32 pixels).
-    ///
-    /// WebRender renders into `swgl`'s default framebuffer in OpenGL bottom-up
-    /// row order, so rows are flipped to top-down display order during copy.
-    pub fn blit_to_bgra(
+    /// Bind an external BGRA8888 destination slice (such as the webview region of a
+    /// client-lent `silica.ui.Surface` back buffer) as `swgl`'s default framebuffer
+    /// for the duration of `f`, then flush and unbind before returning so no pointer
+    /// into `dst` outlives this call.
+    pub fn with_target_bgra<R>(
         &self,
         dst: &mut [u32],
-        dst_stride_px: usize,
-        dst_x: usize,
-        dst_y: usize,
-        dst_height: usize,
-    ) {
+        width: u32,
+        height: u32,
+        stride_px: u32,
+        f: impl FnOnce() -> R,
+    ) -> R {
+        let w = width.max(1);
+        let h = height.max(1);
+        let stride = stride_px.max(w);
+        let needed = ((h as usize).saturating_sub(1))
+            .saturating_mul(stride as usize)
+            .saturating_add(w as usize);
+        self.swgl.make_current();
+        if dst.len() >= needed {
+            self.swgl.init_default_framebuffer(
+                0,
+                0,
+                w as i32,
+                h as i32,
+                (stride * 4) as i32,
+                dst.as_mut_ptr() as *mut std::ffi::c_void,
+            );
+        }
+        let result = f();
         self.swgl.finish();
-        let size = self.size.get();
-        let w = size.width as usize;
-        let h = size.height as usize;
-        let pixels = self.pixels.borrow();
-        if pixels.len() < w * h || dst_x >= dst_stride_px {
-            return;
-        }
-        let copy_w = w.min(dst_stride_px - dst_x);
-        let copy_h = h.min(dst_height.saturating_sub(dst_y));
-        for row in 0..copy_h {
-            // SWGL default framebuffer stores row 0 at the bottom of the viewport.
-            let src_row = (h - 1 - row) * w;
-            let dst_row = (dst_y + row) * dst_stride_px + dst_x;
-            if dst_row + copy_w <= dst.len() && src_row + copy_w <= pixels.len() {
-                dst[dst_row..dst_row + copy_w].copy_from_slice(&pixels[src_row..src_row + copy_w]);
-            }
-        }
+        // Immediately detach the external lent frame pointer before `dst` is dropped.
+        let mut scratch = self.scratch_pixel.borrow_mut();
+        self.swgl.init_default_framebuffer(
+            0,
+            0,
+            1,
+            1,
+            4,
+            scratch.as_mut_ptr() as *mut std::ffi::c_void,
+        );
+        result
     }
 }
 
@@ -1121,17 +1364,6 @@ impl RenderingContext for SilicaRenderingContext {
         if cur.width == width && cur.height == height {
             return;
         }
-        self.swgl.make_current();
-        let mut pixels = self.pixels.borrow_mut();
-        pixels.resize((width as usize) * (height as usize), 0xFFFF_FFFFu32);
-        self.swgl.init_default_framebuffer(
-            0,
-            0,
-            width as i32,
-            height as i32,
-            (width * 4) as i32,
-            pixels.as_mut_ptr() as *mut std::ffi::c_void,
-        );
         self.size.set(PhysicalSize::new(width, height));
     }
 

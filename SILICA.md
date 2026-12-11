@@ -12,11 +12,22 @@ This repository (`project-silica/servo`) is a clean, capability-native fork of u
   omnibox, zoom, status bar, JS dialogs, and persistent Bookmarks/Favorites bar).
 - **Native Silica Compositor (`ports/servoshell/silica/`)**: The window is the SDK's
   `silica_sdk::NativeSurface` (`../system/sdk`, feature `native`, over `../system/native`),
-  the same `silica.ui.Surface` client every native app uses: two client-lent BGRA8888
-  buffers drawn alternately (no tearing), configure-driven resizing (pages cannot resize
-  the window), and reconnection when `sessiond` restarts the compositor. The loop sleeps
-  on the program's one notification (`slots::EVENTS`: compositor events, compositor
-  restart, and Servo's `EventLoopWaker`) with zero idle wakeups.
+  the same `silica.ui.Surface` client every native app uses:
+  - Double-buffered client-lent BGRA8888 frames drawn alternately (no tearing), with
+    SWGL rendering top-down (`surface_origin_is_top_left = true`) straight into the
+    acquired back buffer (zero private copy, zero row flip).
+  - `RefreshDriver` paced to the compositor's `frame_done` notification (`SIG_FRAME_DONE`),
+    partial damage commits, and zero egui/SWGL presents on pointer moves over static web content.
+  - Real `swgl` C symbol loader for `glow::Context` (no stub loader).
+  - Window controls (`Minimize`, `Split`, `Expand`/`Restore`, `Close`) via `Surface::activate`,
+    optical glass backdrop over the tab strip (`set_glass_regions`) with tile-aware corners,
+    `AccessKit` → `silica.ui.A11y` bridge (controls matched strictly by AccessKit `NodeId`),
+    HiDPI scaling from `Configure.scale_pct`, key repeat, composed UTF-8 `Text`, high-res
+    `1/120` wheel deltas, Back/Forward mouse buttons, web `ClipboardDelegate`, refused
+    `window.resizeTo`, and transparent recovery when `sessiond` restarts the compositor.
+  - The event loop sleeps on the program's one notification (`slots::EVENTS`: compositor
+    events, `SIG_FRAME_DONE`, compositor restart, and Servo's `EventLoopWaker`) with zero
+    idle wakeups.
 - **Stage 3.2 Process Isolation**:
   - `bin/media-decoder` (from `project-silica/media`): spawned out of Servo's Untyped
     budget with **zero** filesystem, network, UI, or audio capabilities; decodes AV1

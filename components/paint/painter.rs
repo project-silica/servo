@@ -282,6 +282,9 @@ impl Painter {
             };
             wr_options.clear_caches_with_quads = false;
             wr_options.enable_debugger = false;
+            // Render top-down so SWGL writes directly into the client-lent BGRA8888
+            // `silica.ui.Surface` frame with zero private copy and zero row flip.
+            wr_options.surface_origin_is_top_left = true;
         }
         let (mut webrender_renderer, webrender_api_sender) = webrender::create_webrender_instance(
             webrender_gl.clone(),

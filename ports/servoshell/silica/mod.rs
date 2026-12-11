@@ -5,6 +5,7 @@
 //! Native Silica entry point and zero-idle-wakeup event loop for real upstream
 //! Servo (`servoshell`) over `silica.ui.Compositor` + `silica.ui.Surface`.
 
+pub mod a11y;
 pub mod bookmarks;
 pub mod egui_raster;
 pub mod gui;
@@ -22,7 +23,8 @@ use url::Url;
 
 use crate::prefs::ServoShellPreferences;
 use crate::running_app_state::RunningAppState;
-use crate::silica::surface::SilicaSurface;
+use crate::silica::a11y::SilicaA11yBridge;
+use crate::silica::surface::{SilicaRefreshDriver, SilicaSurface};
 use crate::silica::window::SilicaWindow;
 use crate::window::{PlatformWindow, TopLevelWebViewCreationRequest};
 
@@ -43,28 +45,40 @@ pub fn main() {
 
     let initial_url = env::args()
         .nth(1)
-        .and_then(|arg| crate::parser::location_bar_input_to_url(&arg, "https://duckduckgo.com/html/?q=%s"))
+        .and_then(|arg| {
+            crate::parser::location_bar_input_to_url(&arg, "https://duckduckgo.com/html/?q=%s")
+        })
         .map(|s| s.into_url())
         .unwrap_or_else(|| Url::parse("servo:newtab").expect("valid servo:newtab URL"));
 
-    let (surface, waker) = match SilicaSurface::connect("Servo", "org.servo.browser", 1024, 720) {
-        Ok(pair) => pair,
-        Err(e) => {
-            error!("Failed to connect to silica.ui.Compositor: {e}");
-            eprintln!("Servo: failed to connect to desktop compositor: {e}");
-            return;
-        },
-    };
+    // Start the `silica.ui.A11y` endpoint bridge before connecting so the
+    // compositor receives it on initial attach and re-receives it on restart.
+    let a11y_bridge = SilicaSurface::mint_waker()
+        .ok()
+        .and_then(|w| SilicaA11yBridge::start(Box::new(w)));
+    let a11y_ep = a11y_bridge.as_ref().map(|b| b.endpoint_slot());
+
+    let (surface, waker) =
+        match SilicaSurface::connect("Servo", "org.servo.browser", 1024, 720, a11y_ep) {
+            Ok(pair) => pair,
+            Err(e) => {
+                error!("Failed to connect to silica.ui.Compositor: {e}");
+                eprintln!("Servo: failed to connect to desktop compositor: {e}");
+                return;
+            },
+        };
     info!(
-        "Servo connected to silica.ui.Compositor ({}x{}, dark={})",
+        "Servo connected to silica.ui.Compositor ({}x{}, scale={}, dark={})",
         surface.width(),
         surface.height(),
+        surface.scale_factor(),
         surface.dark_theme()
     );
     eprintln!(
-        "Servo: connected to silica.ui.Compositor ({}x{}, dark={})",
+        "Servo: connected to silica.ui.Compositor ({}x{}, scale={}, dark={})",
         surface.width(),
         surface.height(),
+        surface.scale_factor(),
         surface.dark_theme()
     );
 
@@ -85,6 +99,7 @@ pub fn main() {
     };
 
     let boxed_waker: Box<dyn EventLoopWaker> = Box::new(waker);
+    let refresh_driver = Rc::new(SilicaRefreshDriver::new(boxed_waker.clone_box()));
     let servo = ServoBuilder::default()
         .opts(opts)
         .preferences(preferences.clone())
@@ -101,7 +116,12 @@ pub fn main() {
         user_content_manager,
         preferences,
     ));
-    let silica_window = Rc::new(SilicaWindow::new(surface, &initial_url));
+    let silica_window = Rc::new(SilicaWindow::new(
+        surface,
+        refresh_driver,
+        a11y_bridge,
+        &initial_url,
+    ));
     let platform_window: Rc<dyn PlatformWindow> = silica_window.clone();
     let shell_window = running_state.open_window(
         platform_window,
@@ -114,19 +134,23 @@ pub fn main() {
     let mut load_complete_logged = false;
 
     // Zero-idle-wakeup event loop: wakes only on the program's notification
-    // (compositor events, a compositor restart, or Servo's EventLoopWaker).
+    // (compositor events, `SIG_FRAME_DONE`, a compositor restart, or Servo's EventLoopWaker).
     let mut events = Vec::new();
     loop {
         // 1. Drain queued compositor input / configure / theme / close events.
-        // Draining to empty also tells the compositor this side sleeps, so
-        // an event queued from here on signals the notification.
         events.clear();
         silica_window.surface_mut().poll_events(&mut events);
         for ev in events.drain(..) {
             silica_window.handle_ui_event(&running_state, &shell_window, ev);
         }
 
-        // 2. Spin Servo's event loop & process any queued UserInterfaceCommands.
+        // 2. Process semantic accessibility actions from `silica.ui.A11y::perform`.
+        silica_window.process_a11y_commands(&running_state, &shell_window);
+
+        // 3. Flush idle refresh-driver observers if no paced commit is in flight.
+        silica_window.refresh_driver().flush_if_idle();
+
+        // 4. Spin Servo's event loop & process any queued UserInterfaceCommands.
         if !running_state.spin_event_loop(None) {
             break;
         }
@@ -134,7 +158,7 @@ pub fn main() {
             break;
         }
 
-        // 3. Present whenever Servo, egui, or input dirtied the window.
+        // 5. Present whenever Servo, egui, or input dirtied the window.
         if silica_window.take_needs_present() {
             silica_window.present(&running_state, &shell_window);
         }
@@ -151,13 +175,17 @@ pub fn main() {
             }
         }
 
-        // 4. Sleep until something signals; a new compositor gets a new window.
+        // 6. Sleep until something signals; a new compositor gets a new window.
         if silica_window.surface_mut().is_closed() {
             break;
         }
         let wake = silica_window.surface_mut().wait();
+        if wake.frame_done {
+            silica_window.refresh_driver().notify_frame_ready();
+        }
         if wake.compositor_restarted && silica_window.surface_mut().reconnect() {
             info!("Servo: reconnected to the restarted compositor");
+            silica_window.refresh_driver().notify_frame_ready();
             silica_window.request_full_present(&shell_window);
         }
     }

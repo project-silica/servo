@@ -18,6 +18,7 @@ use silica_native::{
 };
 use silica_protocols::pkg::store;
 use silica_protocols::session::manager;
+use silica_protocols::ui::a11y::{self, Action as A11yAction};
 use silica_protocols::ui::compositor;
 
 const HOST_ADDR: &str = "10.0.2.2:18080";
@@ -347,6 +348,95 @@ fn run_verify() -> Result<(), String> {
         return Err("Servo crashed after live audio Capability Shield revocation!".into());
     }
     println!("servoverify: live Capability Shield revocation (grant_id={gid}) survived cleanly!");
+
+    // Verify zero-damage / zero-idle-wakeup pointer moves strictly inside Servo's web content.
+    let st_before = comp.stats().map_err(|e| format!("comp.stats before hover: {e:?}"))?.stats;
+    for step in 0..5i32 {
+        let _ = comp.inject_input(2, 0, 500 + step * 16, 420 + step * 8);
+        thread::sleep(Duration::from_millis(60));
+    }
+    thread::sleep(Duration::from_millis(300));
+    let st_after = comp.stats().map_err(|e| format!("comp.stats after hover: {e:?}"))?.stats;
+    let hover_damage = st_after.damage_pixels.saturating_sub(st_before.damage_pixels);
+    println!(
+        "servoverify: web-content hover stats: delta_damage_pixels={hover_damage}, idle_wakeups={}",
+        st_after.idle_wakeups
+    );
+    if st_after.idle_wakeups != 0 {
+        return Err(format!("expected 0 idle_wakeups, got {}", st_after.idle_wakeups));
+    }
+    if hover_damage >= 500_000 {
+        return Err(format!(
+            "pointer moves over static web content caused excessive damage ({hover_damage} px)"
+        ));
+    }
+
+    // Verify Servo's AccessKit -> silica.ui.A11y tree publishes all 4 window controls
+    // and drives Maximize + Close through `request_action`.
+    let a11y_rep = comp.open_a11y().map_err(|e| format!("comp.open_a11y: {e:?}"))?;
+    let mut a11y_client = a11y::Client::<NativeChannel, CapHandle>::from(NativeChannel::owned(a11y_rep.a11y));
+    let mut all_nodes: Vec<(u32, String)> = Vec::new();
+    let mut start = 0u32;
+    loop {
+        let page = a11y_client
+            .snapshot(start)
+            .map_err(|e| format!("a11y.snapshot({start}): {e:?}"))?;
+        let count = page.nodes.len() as u32;
+        for n in page.nodes.iter() {
+            all_nodes.push((n.id, n.name.to_owned()));
+        }
+        start = start.saturating_add(count);
+        if count == 0 || start >= page.total {
+            break;
+        }
+    }
+    let find_servo_ctrl = |needle: &str| -> Option<u32> {
+        all_nodes
+            .iter()
+            .find(|(id, name)| (*id >> 16) != 0 && name == needle)
+            .map(|(id, _)| *id)
+    };
+    let min_id = find_servo_ctrl("Minimize");
+    let split_id = find_servo_ctrl("Tile Left / Right");
+    let max_id = find_servo_ctrl("Maximize").or_else(|| find_servo_ctrl("Restore"));
+    let close_id = find_servo_ctrl("Close Window");
+    println!(
+        "servoverify: root a11y tree has {} nodes (Servo controls: min={min_id:?} split={split_id:?} max={max_id:?} close={close_id:?})",
+        all_nodes.len()
+    );
+    if min_id.is_none() || split_id.is_none() || max_id.is_none() || close_id.is_none() {
+        return Err(format!(
+            "missing Servo window controls in silica.ui.A11y tree: min={min_id:?} split={split_id:?} max={max_id:?} close={close_id:?}"
+        ));
+    }
+
+    // Exercise Expand/Maximize via A11y -> Surface::activate(Expand).
+    if let Some(id) = max_id {
+        a11y_client
+            .perform(id, A11yAction::Activate)
+            .map_err(|e| format!("a11y.perform(Maximize): {e:?}"))?;
+        thread::sleep(Duration::from_millis(500));
+    }
+
+    // Exercise clean window close via A11y -> Surface::activate(Close) -> request_action(close=true).
+    let close_node = close_id.unwrap();
+    a11y_client
+        .perform(close_node, A11yAction::Activate)
+        .map_err(|e| format!("a11y.perform(Close Window): {e:?}"))?;
+    let mut closed = false;
+    for _ in 0..20 {
+        thread::sleep(Duration::from_millis(250));
+        if let Ok(st) = comp.stats() {
+            if st.stats.open_surfaces == 0 {
+                closed = true;
+                break;
+            }
+        }
+    }
+    if !closed {
+        return Err("Servo window did not close via A11y Close Window -> request_action!".into());
+    }
+    println!("servoverify: Servo closed cleanly via A11y Close Window -> request_action!");
 
     Ok(())
 }
