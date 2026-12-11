@@ -198,7 +198,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.1",
  "once_cell",
  "serde",
@@ -435,7 +434,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -804,8 +803,6 @@ dependencies = [
 [[package]]
 name = "aws-lc-sys"
 version = "0.47.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8bfbe32ac36b3c428696ce315464181bc4029d689fd58e3f2a4e58c252242f52"
 dependencies = [
  "cc",
  "cmake",
@@ -865,8 +862,6 @@ dependencies = [
 [[package]]
 name = "bindgen"
 version = "0.72.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895"
 dependencies = [
  "bitflags 2.13.2",
  "cexpr",
@@ -2604,7 +2599,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2912,8 +2907,6 @@ dependencies = [
 [[package]]
 name = "freetype-sys"
 version = "0.23.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eab537ce43cab850c64b4cdc390ce7e4f47f877485ddc323208e268280c308ae"
 dependencies = [
  "cc",
  "libz-sys",
@@ -3089,8 +3082,6 @@ dependencies = [
 [[package]]
 name = "getrandom"
 version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "139ef39800118c7683f2fd3c98c1b23c09ae076556b435f8e9064ae108aaeeec"
 dependencies = [
  "cfg-if",
  "js-sys",
@@ -3172,7 +3163,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3299,6 +3290,24 @@ dependencies = [
  "slotmap",
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "glsl"
+version = "6.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65c80dbf169ac31dbe6e0a69a7cef0b09ec9805f955da206ff1ee2e47895f836"
+dependencies = [
+ "nom 7.1.3",
+]
+
+[[package]]
+name = "glsl-to-cxx"
+version = "0.70.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e0e47d8bfde9e7abd7310744033979e3a184968828cd0c6e42b605784b28099"
+dependencies = [
+ "glsl",
 ]
 
 [[package]]
@@ -4570,8 +4579,6 @@ checksum = "6e44b0a4eaa4c82f441d50a963f2d5f05a787240aeee097597033e72accfd22f"
 [[package]]
 name = "imsz"
 version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "396dda16a82727ec2d14aabc1167832bb823d849c54a246ca0cff6cfb7bc697c"
 
 [[package]]
 name = "indexmap"
@@ -5011,8 +5018,6 @@ checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
 [[package]]
 name = "libc"
 version = "0.2.191"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libdbus-sys"
@@ -5246,6 +5251,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "media-ring"
+version = "0.1.0"
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5304,8 +5313,6 @@ dependencies = [
 [[package]]
 name = "mio"
 version = "1.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20521a903f02b0a573cd6840e9d0a5a0cc043d361fe924092cd70f8556cc9c4a"
 dependencies = [
  "libc",
  "wasi",
@@ -5520,8 +5527,6 @@ dependencies = [
 [[package]]
 name = "mozjs_sys"
 version = "153.8.0-0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c908d60b1ec57e192d370d84f91778e0c7b13b01d59b89e3defa3097d11e37f7"
 dependencies = [
  "bindgen",
  "cc",
@@ -6575,7 +6580,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7774,7 +7779,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7816,8 +7821,6 @@ dependencies = [
 [[package]]
 name = "rustls-platform-verifier"
 version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1167586491e2b18b8bfbb293e8180ec17c201c4f076d7cb3070ca964e7598f98"
 dependencies = [
  "core-foundation 0.10.1",
  "core-foundation-sys",
@@ -7831,7 +7834,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8253,6 +8256,7 @@ dependencies = [
  "servo-media-dummy",
  "servo-media-gstreamer",
  "servo-media-ohos",
+ "servo-media-silica",
  "servo-media-thread",
  "servo-net",
  "servo-net-traits",
@@ -9125,6 +9129,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "servo-media-silica"
+version = "0.9.0"
+dependencies = [
+ "log",
+ "malloc_size_of_derive",
+ "media-ring",
+ "servo-base",
+ "servo-malloc-size-of",
+ "servo-media",
+ "servo-media-audio",
+ "servo-media-player",
+ "servo-media-streams",
+ "servo-media-traits",
+ "servo-media-webrtc",
+ "silica-idl-rt",
+ "silica-native",
+ "silica-protocols",
+]
+
+[[package]]
 name = "servo-media-streams"
 version = "0.9.0"
 dependencies = [
@@ -9268,6 +9292,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "servo-net-sandbox"
+version = "0.9.0"
+dependencies = [
+ "silica-idl-rt",
+ "silica-native",
+ "silica-protocols",
+]
+
+[[package]]
 name = "servo-net-traits"
 version = "0.9.0"
 dependencies = [
@@ -9381,6 +9414,7 @@ dependencies = [
  "stylo",
  "stylo_traits",
  "surfman",
+ "swgl",
  "tracing",
  "webrender_api",
 ]
@@ -9398,6 +9432,7 @@ dependencies = [
  "serde",
  "servo-base",
  "servo-malloc-size-of",
+ "servo-media-silica",
  "webrender_api",
 ]
 
@@ -10024,12 +10059,16 @@ dependencies = [
  "raw-window-handle",
  "rfd",
  "rustls",
+ "serde",
  "serde_json",
  "servo",
  "servo-allocator",
  "servo-base",
  "servo-webdriver-server",
  "signal-hook-registry",
+ "silica-idl-rt",
+ "silica-native",
+ "silica-protocols",
  "surfman",
  "tokio",
  "tracing",
@@ -10153,6 +10192,29 @@ checksum = "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
 dependencies = [
  "digest 0.11.3",
  "rand_core 0.10.1",
+]
+
+[[package]]
+name = "silica-idl-rt"
+version = "0.0.0"
+
+[[package]]
+name = "silica-idlc"
+version = "0.0.0"
+
+[[package]]
+name = "silica-native"
+version = "0.1.0"
+dependencies = [
+ "silica-idl-rt",
+]
+
+[[package]]
+name = "silica-protocols"
+version = "0.0.0"
+dependencies = [
+ "silica-idl-rt",
+ "silica-idlc",
 ]
 
 [[package]]
@@ -10299,8 +10361,6 @@ dependencies = [
 [[package]]
 name = "socket2"
 version = "0.6.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -10461,7 +10521,6 @@ dependencies = [
 [[package]]
 name = "stylo"
 version = "0.25.0"
-source = "git+https://github.com/servo/stylo?rev=d363b07804a7a35a3daa0674d24447cbc1cd8ed4#d363b07804a7a35a3daa0674d24447cbc1cd8ed4"
 dependencies = [
  "app_units",
  "arrayvec",
@@ -10604,8 +10663,6 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 [[package]]
 name = "surfman"
 version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7fe194717def845ecb64e7aeda3e2108c4b3b1584a01aa6e545e702cedca2a00"
 dependencies = [
  "bitflags 2.13.2",
  "cfg_aliases",
@@ -10652,6 +10709,18 @@ name = "swapper"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e454d048db5527d000bfddb77bd072bbf3a1e2ae785f16d9bd116e07c2ab45eb"
+
+[[package]]
+name = "swgl"
+version = "0.70.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "572f955ee15b7e474bca393377eef1332f80e7605f13f3d12296bcbfbe1a9004"
+dependencies = [
+ "cc",
+ "gleam",
+ "glsl-to-cxx",
+ "webrender_build",
+]
 
 [[package]]
 name = "syn"
@@ -10758,7 +10827,7 @@ dependencies = [
  "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -11012,8 +11081,6 @@ dependencies = [
 [[package]]
 name = "tokio"
 version = "1.54.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
 dependencies = [
  "bytes",
  "libc",
@@ -11500,8 +11567,6 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 [[package]]
 name = "url"
 version = "2.5.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",
@@ -12025,8 +12090,6 @@ dependencies = [
 [[package]]
 name = "webdriver"
 version = "0.54.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "799eea1e97dc3b3505b178be76e301138ced2af3b62490d8d932ace71168a948"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -12349,7 +12412,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -12772,8 +12835,6 @@ dependencies = [
 [[package]]
 name = "wr_glyph_rasterizer"
 version = "0.70.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab2dca02e2202d7472f6aa3ea67ef55bacd1aabdb71e2b0cd642b053a99545a9"
 dependencies = [
  "core-foundation 0.9.4",
  "core-graphics",

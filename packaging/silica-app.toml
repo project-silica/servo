@@ -1,0 +1,14 @@
+id = "servo"
+name = "Servo"
+version = "0.9.0"
+bin = "bin/servo"
+memory_bits = 29
+caps = [
+    "ui",
+    "audio:play",
+    "net:dns",
+    "net:tcp",
+    "bundle:ro",
+    "dir:profile:rw",
+    "dir:downloads:rw",
+]

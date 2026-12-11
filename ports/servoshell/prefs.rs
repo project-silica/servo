@@ -143,19 +143,34 @@ impl Default for ServoShellPreferences {
     }
 }
 
-#[cfg(all(not(target_os = "android"), not(target_env = "ohos")))]
+#[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "silica")))]
 pub fn default_config_directory() -> Option<PathBuf> {
     Some(::dirs::config_dir()?.join("servoshell"))
 }
 
-#[cfg(all(not(target_os = "android"), not(target_env = "ohos")))]
+#[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "silica")))]
 pub fn default_storage_directory() -> Option<PathBuf> {
     Some(::dirs::data_local_dir()?.join("servoshell"))
 }
 
-#[cfg(all(not(target_os = "android"), not(target_env = "ohos")))]
+#[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "silica")))]
 pub fn default_cache_directory() -> Option<PathBuf> {
     Some(::dirs::cache_dir()?.join("servoshell"))
+}
+
+#[cfg(target_os = "silica")]
+pub fn default_config_directory() -> Option<PathBuf> {
+    Some(PathBuf::from("/profile"))
+}
+
+#[cfg(target_os = "silica")]
+pub fn default_storage_directory() -> Option<PathBuf> {
+    Some(PathBuf::from("/profile/storage"))
+}
+
+#[cfg(target_os = "silica")]
+pub fn default_cache_directory() -> Option<PathBuf> {
+    Some(PathBuf::from("/profile/cache"))
 }
 
 /// The default application files directory for Android and OHOS, which use the same directory for

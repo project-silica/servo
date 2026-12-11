@@ -1,0 +1,4 @@
+#!/usr/bin/env sh
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
+SYS="${SILICA_SYSROOT:-$ROOT/target/sysroot-x86_64-silica}"
+exec clang --target=x86_64-unknown-none-elf -march=x86-64-v3 -fno-pic -fno-stack-protector -ftls-model=local-exec -D__silica__=1 -D_GNU_SOURCE=1 --sysroot="$SYS" -isystem "$SYS/include" "$@"

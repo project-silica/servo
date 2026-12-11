@@ -1,0 +1,342 @@
+diff --git a/mozjs/build/autoconf/config.sub b/mozjs/build/autoconf/config.sub
+index 4aaae46..501baac 100755
+--- a/mozjs/build/autoconf/config.sub
++++ b/mozjs/build/autoconf/config.sub
+@@ -2140,6 +2140,7 @@ case $os in
+ 	| vsta* \
+ 	| vxsim* \
+ 	| vxworks* \
++	| silica* \
+ 	| wasi* \
+ 	| watchos* \
+ 	| wince* \
+diff --git a/mozjs/build/moz.configure/flags.configure b/mozjs/build/moz.configure/flags.configure
+index 4822831..5428570 100644
+--- a/mozjs/build/moz.configure/flags.configure
++++ b/mozjs/build/moz.configure/flags.configure
+@@ -363,10 +363,14 @@ check_and_add_linker_flag("-Wl,-z,nocopyreloc", when=building_with_gnu_compatibl
+ 
+ check_and_add_linker_optimize_flag("-Wl,-dead_strip", when=target_is_darwin)
+ 
++target_is_silica = depends(target)(lambda t: t.os == "Silica")
++
+ check_and_add_asm_flag(
+-    "-fPIC", when=building_with_gnu_compatible_cc & ~target_is_windows
++    "-fPIC", when=building_with_gnu_compatible_cc & ~target_is_windows & ~target_is_silica
++)
++check_and_add_flag(
++    "-fPIC", when=building_with_gnu_compatible_cc & ~target_is_windows & ~target_is_silica
+ )
+-check_and_add_flag("-fPIC", when=building_with_gnu_compatible_cc & ~target_is_windows)
+ set_define("PIC", True, when=target_is_netbsd)
+ 
+ # DSO flags manipulations
+@@ -456,7 +460,7 @@ def moz_fix_link_paths(target, build_env):
+         return []
+     if target.kernel == "SunOS":
+         return [f"-L{dist}/bin"]
+-    if target.os == "WASI":
++    if target.os in ("WASI", "Silica"):
+         return []
+ 
+     return flags
+@@ -480,11 +484,13 @@ check_and_add_linker_flag("-Wl,-Bsymbolic", when=check_Bsymbolic)
+ 
+ 
+ # Check what kind of list files are supported by the linker
+-@depends(c_compiler, link, linker_ldflags, extra_toolchain_flags)
++@depends(target, c_compiler, link, linker_ldflags, extra_toolchain_flags)
+ @checking("what kind of list files are supported by the linker")
+ @imports("os")
+ @imports(_from="__builtin__", _import="open")
+-def expand_libs_list_style(c_compiler, link, linker_flags, extra_flags):
++def expand_libs_list_style(target, c_compiler, link, linker_flags, extra_flags):
++    if target.os == "Silica":
++        return "linkerlist"
+     with create_temporary_file(suffix=".o") as objname, create_temporary_file(
+         suffix=".list"
+     ) as listname, create_temporary_file(suffix=".out") as outname:
+@@ -539,7 +545,7 @@ set_config("EXPAND_LIBS_LIST_STYLE", expand_libs_list_style)
+ # ---------------------------------
+ @depends(building_with_gnu_compatible_cc, target)
+ def moz_program_ldflags(building_with_gnu_compatible_cc, target):
+-    if building_with_gnu_compatible_cc and target.kernel not in ("Darwin", "WASI"):
++    if building_with_gnu_compatible_cc and target.kernel not in ("Darwin", "WASI", "Silica"):
+         return ["-pie"]
+ 
+ 
+diff --git a/mozjs/build/moz.configure/init.configure b/mozjs/build/moz.configure/init.configure
+index 63049b6..3ad7625 100644
+--- a/mozjs/build/moz.configure/init.configure
++++ b/mozjs/build/moz.configure/init.configure
+@@ -529,6 +529,8 @@ def split_triplet(triplet, allow_wasi=False):
+         canonical_os = canonical_kernel = "SunOS"
+     elif os.startswith("wasi") and allow_wasi:
+         canonical_os = canonical_kernel = "WASI"
++    elif os.startswith("silica"):
++        canonical_os = canonical_kernel = "Silica"
+     else:
+         raise ValueError("Unknown OS: %s" % os)
+ 
+@@ -911,7 +913,7 @@ set_define("XP_LINUX", target_has_linux_kernel)
+ 
+ @depends(target)
+ def target_is_linux_or_wasi(target):
+-    if (target.kernel == "Linux" and target.os == "GNU") or target.kernel == "WASI":
++    if (target.kernel == "Linux" and target.os == "GNU") or target.kernel in ("WASI", "Silica"):
+         return True
+ 
+ 
+diff --git a/mozjs/build/moz.configure/pkg.configure b/mozjs/build/moz.configure/pkg.configure
+index 33179d6..c2d3f89 100644
+--- a/mozjs/build/moz.configure/pkg.configure
++++ b/mozjs/build/moz.configure/pkg.configure
+@@ -68,7 +68,7 @@ def pkg_config_vars(target, sysroot_path, multiarch_dir):
+             pkgconfig_dirs.insert(0, "usr/lib64/pkgconfig")
+         return namespace(
+             PKG_CONFIG_PATH=environ.get("TARGET_PKG_CONFIG_PATH", ""),
+-            PKG_CONFIG_SYSROOT_DIR=sysroot_path,
++            PKG_CONFIG_SYSROOT_DIR="" if target.os == "Silica" else sysroot_path,
+             PKG_CONFIG_LIBDIR=pathsep.join(
+                 os.path.join(sysroot_path, d) for d in pkgconfig_dirs
+             ),
+diff --git a/mozjs/build/moz.configure/toolchain.configure b/mozjs/build/moz.configure/toolchain.configure
+index dff149b..c09c81c 100755
+--- a/mozjs/build/moz.configure/toolchain.configure
++++ b/mozjs/build/moz.configure/toolchain.configure
+@@ -698,6 +698,8 @@ def check_compiler(configure_cache, compiler, language, target, android_version)
+     elif target.kernel == "WASI" and info.type == "clang" and info.version >= Version("22.1"):
+         # The wasm32-wasi target was renamed to wasm32-wasip1 in LLVM 22.1.
+         toolchain = "wasm32-wasip1"
++    elif target.kernel == "Silica":
++        toolchain = "x86_64-unknown-none-elf"
+     else:
+         toolchain = target.toolchain
+ 
+@@ -724,6 +726,8 @@ def check_compiler(configure_cache, compiler, language, target, android_version)
+             or info.endianness != target.endianness
+         ):
+             flags.append("--target=%s" % toolchain)
++            if target.kernel == "Silica":
++                flags.append("-D__silica__=1")
+             has_target = True
+ 
+         # Add target flag when there is an OS mismatch (e.g. building for Android on
+@@ -980,7 +984,7 @@ def default_c_compilers(host_or_target, other_c_compiler=None):
+         elif host_or_target.kernel == "Darwin":
+             types = ("clang",)
+             supported = ("clang", "gcc")
+-        elif host_or_target.kernel == "WASI":
++        elif host_or_target.kernel in ("WASI", "Silica"):
+             supported = types = ("clang",)
+         else:
+             supported = types = ("clang", "gcc")
+@@ -1906,8 +1910,18 @@ def linker_ldflags_tmpl(host_or_target):
+         developer_options,
+     ):
+         flags = list((linker and linker.LINKER_FLAG) or [])
++        if target.os == "Silica" and sysroot.path:
++            flags.extend([
++                "-nostdlib",
++                os.path.join(sysroot.path, "lib", "crt0.o"),
++                "-L%s" % os.path.join(sysroot.path, "lib"),
++                "-lc++",
++                "-lc++abi",
++                "-lunwind",
++                "-lc",
++            ])
+         # rpath-link is irrelevant to wasm, see for more info https://github.com/emscripten-core/emscripten/issues/11076.
+-        if sysroot.path and multiarch_dir and target.os != "WASI":
++        if sysroot.path and multiarch_dir and target.os not in ("WASI", "Silica"):
+             for d in ("lib", "usr/lib"):
+                 multiarch_lib_dir = os.path.join(sysroot.path, d, multiarch_dir)
+                 if os.path.exists(multiarch_lib_dir):
+@@ -2219,7 +2233,7 @@ set_define("_LIBCPP_REMOVE_TRANSITIVE_INCLUDES", True, when=using_libcxx)
+ @depends(target, build_environment)
+ def visibility_flags(target, env):
+     if target.os != "WINNT":
+-        if target.kernel in ("Darwin", "FreeBSD", "OpenBSD") or target.raw_os.endswith("-ohos"):
++        if target.kernel in ("Darwin", "FreeBSD", "OpenBSD", "Silica") or target.raw_os.endswith("-ohos"):
+             return ("-fvisibility=hidden", "-fvisibility-inlines-hidden")
+         return (
+             "-I%s/system_wrappers" % os.path.join(env.dist),
+@@ -2230,7 +2244,7 @@ def visibility_flags(target, env):
+ 
+ @depends(target, visibility_flags)
+ def wrap_system_includes(target, visibility_flags):
+-    if visibility_flags and target.kernel != "Darwin" and not target.raw_os.endswith("-ohos"):
++    if visibility_flags and target.kernel not in ("Darwin", "Silica") and not target.raw_os.endswith("-ohos"):
+         return True
+ 
+ 
+@@ -2695,8 +2709,8 @@ def security_hardening_cflags(
+     ldflags = []
+     trivial_auto_var_init = []
+ 
+-    # WASI compiler doesn't support security hardening cflags
+-    if target.os == "WASI":
++    # WASI/Silica compilers don't use Linux security hardening cflags
++    if target.os in ("WASI", "Silica"):
+         return
+ 
+     # ----------------------------------------------------------
+diff --git a/mozjs/js/src/gc/Memory.cpp b/mozjs/js/src/gc/Memory.cpp
+index 76dad23..983ab08 100644
+--- a/mozjs/js/src/gc/Memory.cpp
++++ b/mozjs/js/src/gc/Memory.cpp
+@@ -445,6 +445,10 @@ void InitMemorySubsystem() {
+     minValidAddress = size_t(sysinfo.lpMinimumApplicationAddress);
+     maxValidAddress = size_t(sysinfo.lpMaximumApplicationAddress);
+     numAddressBits = mozilla::FloorLog2(maxValidAddress) + 1;
++#  elif defined(__silica__)
++    numAddressBits = 39;
++    minValidAddress = allocGranularity;
++    maxValidAddress = (UINT64_C(1) << numAddressBits) - 1 - allocGranularity;
+ #  else
+     // No standard way to determine these, so fall back to FindAddressLimit().
+     numAddressBits = FindAddressLimit();
+@@ -591,6 +595,16 @@ void* MapAlignedPages(size_t length, size_t alignment,
+   MOZ_ASSERT(region != nullptr);
+   memset(region, 0, length);
+   return region;
++#elif defined(__silica__)
++  size_t allocSize = std::max(length, alignment);
++  void* region = MapMemory(allocSize);
++  if (!region) {
++    return nullptr;
++  }
++  MOZ_RELEASE_ASSERT(!IsInvalidRegion(region, length));
++  MOZ_RELEASE_ASSERT(OffsetFromAligned(region, alignment) == 0);
++  RecordMemoryAlloc(length);
++  return region;
+ #else
+ 
+ #  ifdef JS_64BIT
+@@ -996,7 +1010,7 @@ bool MarkPagesUnusedSoft(void* region, size_t length) {
+ #if defined(XP_WIN)
+   return VirtualAlloc(region, length, MEM_RESET,
+                       DWORD(PageAccess::ReadWrite)) == region;
+-#elif defined(__wasi__)
++#elif defined(__wasi__) || defined(__silica__)
+   return 0;
+ #else
+   int status;
+@@ -1067,7 +1081,7 @@ size_t GetPageFaultCount() {
+     return 0;
+   }
+   return pmc.PageFaultCount;
+-#elif defined(__wasi__)
++#elif defined(__wasi__) || defined(__silica__)
+   return 0;
+ #else
+   struct rusage usage;
+diff --git a/mozjs/memory/mozalloc/mozalloc_abort.cpp b/mozjs/memory/mozalloc/mozalloc_abort.cpp
+index d8b994f..34cab36 100644
+--- a/mozjs/memory/mozalloc/mozalloc_abort.cpp
++++ b/mozjs/memory/mozalloc/mozalloc_abort.cpp
+@@ -62,7 +62,7 @@ void fillAbortMessage(char (&msg)[N], uintptr_t retAddress) {
+ }
+ #endif
+ 
+-#if defined(XP_UNIX) && !defined(MOZ_ASAN) && !defined(MOZ_TSAN) &&    \
++#if defined(XP_UNIX) && !defined(__silica__) && !defined(MOZ_ASAN) && !defined(MOZ_TSAN) &&    \
+     !defined(MOZ_UBSAN) && !defined(LIBFUZZER) && !defined(AFLFUZZ) && \
+     !defined(FUZZING_JS_FUZZILLI)
+ // Define abort() here, so that it is used instead of the system abort(). This
+diff --git a/mozjs/mfbt/Poison.cpp b/mozjs/mfbt/Poison.cpp
+index b46c57f..64c571a 100644
+--- a/mozjs/mfbt/Poison.cpp
++++ b/mozjs/mfbt/Poison.cpp
+@@ -118,15 +118,22 @@ static void ReleaseRegion(void* aRegion, uintptr_t aSize) {
+ }
+ 
+ static bool ProbeRegion(uintptr_t aRegion, uintptr_t aSize) {
+-#  ifdef XP_SOLARIS
++#  if defined(__silica__)
++  (void)aRegion;
++  (void)aSize;
++  return true;
++#  elif defined(XP_SOLARIS)
+   if (posix_madvise(reinterpret_cast<void*>(aRegion), aSize,
+                     POSIX_MADV_NORMAL)) {
++    return true;
++  }
++  return false;
+ #  else
+   if (madvise(reinterpret_cast<void*>(aRegion), aSize, MADV_NORMAL)) {
+-#  endif
+     return true;
+   }
+   return false;
++#  endif
+ }
+ 
+ static uintptr_t GetDesiredRegionSize() { return sysconf(_SC_PAGESIZE); }
+diff --git a/mozjs/mfbt/RandomNum.cpp b/mozjs/mfbt/RandomNum.cpp
+index 1111111..2222222 100644
+--- a/mozjs/mfbt/RandomNum.cpp
++++ b/mozjs/mfbt/RandomNum.cpp
+@@ -94,6 +94,20 @@ MFBT_API bool GenerateRandomBytesFromOS(void* aBuffer, size_t aLength) {
+   arc4random_buf(aBuffer, aLength);
+   return true;
+ 
++#elif defined(__silica__)
++
++  uint8_t* dst = static_cast<uint8_t*>(aBuffer);
++  size_t remaining = aLength;
++  while (remaining > 0) {
++    size_t chunk = remaining > 256 ? 256 : remaining;
++    if (getentropy(dst, chunk) != 0) {
++      return false;
++    }
++    dst += chunk;
++    remaining -= chunk;
++  }
++  return true;
++
+ #elif defined(XP_UNIX)  // defined(USE_ARC4RANDOM)
+ 
+ #  if defined(__linux__)
+diff --git a/mozjs/mozglue/misc/TimeStamp_posix.cpp b/mozjs/mozglue/misc/TimeStamp_posix.cpp
+index 9137c18..36f982d 100644
+--- a/mozjs/mozglue/misc/TimeStamp_posix.cpp
++++ b/mozjs/mozglue/misc/TimeStamp_posix.cpp
+@@ -11,7 +11,9 @@
+ // obtained with this API; see TimeDuration::Resolution;
+ //
+ 
+-#include <sys/syscall.h>
++#if !defined(__silica__)
++#  include <sys/syscall.h>
++#endif
+ #include <time.h>
+ #include <unistd.h>
+ #include <string.h>
+diff --git a/mozjs/python/mozbuild/mozbuild/configure/constants.py b/mozjs/python/mozbuild/mozbuild/configure/constants.py
+index 4e60004..fb64261 100644
+--- a/mozjs/python/mozbuild/mozbuild/configure/constants.py
++++ b/mozjs/python/mozbuild/mozbuild/configure/constants.py
+@@ -43,6 +43,7 @@ class OS(EnumString):
+         "SunOS",
+         "WINNT",
+         "WASI",
++        "Silica",
+     )
+ 
+ 
+@@ -58,6 +59,7 @@ class Kernel(EnumString):
+         "SunOS",
+         "WINNT",
+         "WASI",
++        "Silica",
+     )
+ 
+ 
+@@ -147,6 +149,7 @@ kernel_preprocessor_checks = {
+     "SunOS": "__sun__",
+     "WINNT": "_WIN32 || __CYGWIN__",
+     "WASI": "__wasi__",
++    "Silica": "__silica__",
+ }
+ 
+ assert sorted(kernel_preprocessor_checks.keys()) == sorted(Kernel.POSSIBLE_VALUES)

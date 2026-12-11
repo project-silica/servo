@@ -169,8 +169,19 @@ mod media_platform {
     }
 }
 
+#[cfg(target_os = "silica")]
+mod media_platform {
+    use servo_media_silica::SilicaBackend;
+
+    use super::ServoMedia;
+    pub fn init() {
+        ServoMedia::init::<SilicaBackend>();
+    }
+}
+
 #[cfg(all(
     not(target_env = "ohos"),
+    not(target_os = "silica"),
     not(all(feature = "media-gstreamer", not(target_os = "android")))
 ))]
 mod media_platform {
@@ -1026,6 +1037,11 @@ impl Servo {
             opts.debug
                 .is_enabled(DiagnosticsLoggingOption::StyleStatistics),
             Ordering::Relaxed,
+        );
+
+        #[cfg(all(feature = "baked-in-resources", not(target_env = "ohos")))]
+        embedder_traits::resources::set_resource_reader(
+            &servo_default_resources::DefaultResourceReader,
         );
 
         if !opts.multiprocess {

@@ -62,8 +62,19 @@ macro_rules! submit_resource_reader {
 // Note: A weak symbol would perhaps be preferable, but that isn't available in stable rust yet.
 inventory::collect!(ResourceReader);
 
+static EXPLICIT_RESOURCE_READER: std::sync::OnceLock<ResourceReader> = std::sync::OnceLock::new();
+
+/// Register a [`ResourceReader`] explicitly (used on targets where `inventory` constructors
+/// do not auto-run, such as Silica).
+pub fn set_resource_reader(reader: ResourceReader) {
+    let _ = EXPLICIT_RESOURCE_READER.set(reader);
+}
+
 static RESOURCE_READER: LazyLock<ResourceReader> = {
     LazyLock::new(|| {
+        if let Some(reader) = EXPLICIT_RESOURCE_READER.get() {
+            return *reader;
+        }
         let mut resource_reader_iterator = inventory::iter::<ResourceReader>.into_iter();
         let Some(resource_reader) = resource_reader_iterator.next() else {
             panic!("No resource reader registered");

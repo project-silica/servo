@@ -37,7 +37,8 @@ pub use self::background_hang_monitor::*;
         )
     ),
     all(target_os = "windows", target_arch = "aarch64"),
-    target_os = "freebsd"
+    target_os = "freebsd",
+    target_os = "silica"
 ))]
 pub(crate) use crate::sampler::DummySampler as SamplerImpl;
 #[cfg(all(

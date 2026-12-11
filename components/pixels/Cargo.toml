@@ -23,6 +23,9 @@ serde = { workspace = true, features = ["derive"] }
 servo-base = { workspace = true }
 webrender_api = { workspace = true }
 
+[target.'cfg(target_os = "silica")'.dependencies]
+servo-media-silica = { workspace = true }
+
 [dev-dependencies]
 criterion = { workspace = true, features = ["html_reports"] }
 rand = { workspace = true }

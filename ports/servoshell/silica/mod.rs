@@ -1,0 +1,167 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! Native Silica entry point and zero-idle-wakeup event loop for real upstream
+//! Servo (`servoshell`) over `silica.ui.Compositor` + `silica.ui.Surface`.
+
+pub mod bookmarks;
+pub mod egui_raster;
+pub mod gui;
+pub mod keymap;
+pub mod net_sandbox;
+pub mod surface;
+pub mod window;
+
+use std::env;
+use std::rc::Rc;
+
+use log::{error, info};
+use servo::{EventLoopWaker, Opts, Preferences, ServoBuilder, UserContentManager};
+use silica_native::WaitMode;
+use url::Url;
+
+use crate::prefs::ServoShellPreferences;
+use crate::running_app_state::RunningAppState;
+use crate::silica::surface::SilicaSurface;
+use crate::silica::window::SilicaWindow;
+use crate::window::{PlatformWindow, TopLevelWebViewCreationRequest};
+
+pub fn main() {
+    std::panic::set_hook(Box::new(|info| {
+        eprintln!("Servo PANIC: {info}");
+    }));
+    crate::crash_handler::install();
+    crate::init_crypto();
+    crate::init_tracing(None);
+
+    // Stage 3.2: isolate OS net:dns & net:tcp inside dedicated child process `servo-net`
+    // before Servo initializes its networking threads. Dropped on exit for O(1) Untyped reclaim.
+    let _net_sandbox = net_sandbox::NetSandbox::start();
+    if _net_sandbox.is_some() {
+        eprintln!("Servo: Stage 3.2 isolated servo-net child active");
+    }
+
+    let initial_url = env::args()
+        .nth(1)
+        .and_then(|arg| crate::parser::location_bar_input_to_url(&arg, "https://duckduckgo.com/html/?q=%s"))
+        .map(|s| s.into_url())
+        .unwrap_or_else(|| Url::parse("servo:newtab").expect("valid servo:newtab URL"));
+
+    let (surface, waker) = match SilicaSurface::connect("Servo", "org.servo.browser", 1024, 720) {
+        Ok(pair) => pair,
+        Err(e) => {
+            error!("Failed to connect to silica.ui.Compositor: {e}");
+            eprintln!("Servo: failed to connect to desktop compositor: {e}");
+            return;
+        },
+    };
+    info!(
+        "Servo connected to silica.ui.Compositor ({}x{}, dark={})",
+        surface.width(),
+        surface.height(),
+        surface.dark_theme()
+    );
+    eprintln!(
+        "Servo: connected to silica.ui.Compositor ({}x{}, dark={})",
+        surface.width(),
+        surface.height(),
+        surface.dark_theme()
+    );
+
+    let mut opts = Opts::default();
+    opts.multiprocess = false;
+    opts.storage_directory = Some(std::path::PathBuf::from("/profile/storage"));
+    opts.cache_directory = Some(std::path::PathBuf::from("/profile/cache"));
+    let mut preferences = Preferences::default();
+    preferences.embedder_name = "servoshell".into();
+    // Bounded thread counts for Silica desktop VMs while keeping real parallel layout & WebRender.
+    preferences.layout_threads = 2;
+    preferences.js_disable_jit = true;
+
+    let servoshell_prefs = ServoShellPreferences {
+        homepage: "servo:newtab".into(),
+        url: Some(initial_url.to_string()),
+        ..Default::default()
+    };
+
+    let boxed_waker: Box<dyn EventLoopWaker> = Box::new(waker);
+    let servo = ServoBuilder::default()
+        .opts(opts)
+        .preferences(preferences.clone())
+        .protocol_registry(crate::protocols::protocol_registry())
+        .event_loop_waker(boxed_waker.clone())
+        .build();
+    servo.setup_logging();
+
+    let user_content_manager = Rc::new(UserContentManager::new(&servo));
+    let running_state = Rc::new(RunningAppState::new(
+        servo,
+        servoshell_prefs,
+        boxed_waker,
+        user_content_manager,
+        preferences,
+    ));
+    let silica_window = Rc::new(SilicaWindow::new(surface, &initial_url));
+    let platform_window: Rc<dyn PlatformWindow> = silica_window.clone();
+    let shell_window = running_state.open_window(
+        platform_window,
+        TopLevelWebViewCreationRequest::WithUrl(initial_url),
+    );
+
+    // Initial layout + composite so the browser window appears immediately.
+    silica_window.present(&running_state, &shell_window);
+
+    let mut load_complete_logged = false;
+
+    // Zero-idle-wakeup event loop: wakes ONLY on compositor UiEvents or Servo EventLoopWaker.
+    loop {
+        // 1. Drain all queued compositor input / configure / theme / close events.
+        let mut events = Vec::new();
+        {
+            let mut surf = silica_window.surface_mut();
+            while let Some(ev) = surf.pop_event() {
+                events.push(ev);
+            }
+        }
+        for ev in events {
+            silica_window.handle_ui_event(&running_state, &shell_window, ev);
+        }
+
+        // 2. Spin Servo's event loop & process any queued UserInterfaceCommands.
+        if !running_state.spin_event_loop(None) {
+            break;
+        }
+        if silica_window.surface_mut().is_closed() {
+            break;
+        }
+
+        // 3. Present whenever Servo, egui, or input dirtied the window.
+        if silica_window.take_needs_present() {
+            silica_window.present(&running_state, &shell_window);
+        }
+        if !load_complete_logged {
+            if let Some(wv) = shell_window.active_webview() {
+                if wv.load_status() == servo::LoadStatus::Complete {
+                    load_complete_logged = true;
+                    info!(
+                        "Servo initial page loaded (url={:?}, title={:?})",
+                        wv.url().map(|u| u.to_string()),
+                        wv.page_title()
+                    );
+                }
+            }
+        }
+
+        // 4. Sleep with zero idle wakeups if no events arrived while painting.
+        let should_wait = {
+            let surf = silica_window.surface_mut();
+            !surf.is_closed() && surf.arm_sleep()
+        };
+        if should_wait {
+            let _ = silica_window.surface_mut().wait_wake(WaitMode::Forever);
+        }
+    }
+
+    info!("Servo shutting down cleanly.");
+}
