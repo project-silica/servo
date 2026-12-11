@@ -237,7 +237,8 @@ sha1 = "0.11"
 sha2 = "0.11"
 sha3 = "0.12"
 silica-idl-rt = { path = "../idl/rt" }
-silica-native = { path = "../media/crates/silica-native" }
+silica-native = { path = "../system/native" }
+silica-sdk = { path = "../system/sdk", default-features = false, features = ["native"] }
 silica-protocols = { path = "../system/protocols" }
 signal-hook-registry = "1.4.8"
 skrifa = "0.49.0"

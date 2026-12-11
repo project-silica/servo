@@ -167,6 +167,7 @@ servo-allocator = { workspace = true }
 servo-base = { workspace = true }
 silica-idl-rt = { workspace = true }
 silica-native = { workspace = true }
+silica-sdk = { workspace = true }
 silica-protocols = { workspace = true }
 
 [target.'cfg(any(all(target_os = "linux", not(target_env = "ohos")), target_os = "macos"))'.dependencies]

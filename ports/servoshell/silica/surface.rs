@@ -2,48 +2,41 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! Native Silica desktop compositor surface (`silica.ui.Compositor` v3 +
-//! `silica.ui.Surface` v2) with zero-poll event ring and unified kernel
-//! `Notification` wakeup for both compositor input and Servo's `EventLoopWaker`.
+//! Servo's window on the Silica desktop: the SDK's `silica.ui.Surface`
+//! client (`silica_sdk::NativeSurface`) plus what only a browser needs —
+//! Servo's cursor shapes, its `EventLoopWaker`, and a byte view of the
+//! frame being drawn.
+//!
+//! Everything protocol-level is the SDK's, shared with every native app:
+//! the event ring (`silica_shm::ring`), configure and ack, two client-lent
+//! buffers drawn alternately so a half-drawn frame is never shown,
+//! release-before-grow resizing, and learning compositor loss from the
+//! kernel. The program sleeps on its one notification (`slots::EVENTS`):
+//! bit 0 when `sessiond` brings a new compositor up, bit 16 when surface
+//! events are queued, and [`WAKE_BADGE_SERVO`] when Servo wakes its loop.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
-use log::warn;
 use servo::{Cursor as ServoCursor, EventLoopWaker};
-use silica_native::{
-    CapHandle, NativeChannel, ObjectType, OwnedMem, OwnedObject, WaitMode, grant_slot, rights,
-    signal_notification, wait_notification,
-};
-use silica_protocols::ui::compositor::{self, SurfaceRole};
-use silica_protocols::ui::events::{RECORD_SIZE, UiEvent};
-use silica_protocols::ui::surface::{self, Cursor as SilicaCursor, Rect as SilicaRect};
+use silica_native::{CapHandle, WaitMode, grant_slot, rights, signal_notification, slots, wait_notification};
+use silica_protocols::ui::compositor::SurfaceRole;
+use silica_protocols::ui::events::UiEvent;
+use silica_protocols::ui::surface::Cursor as SilicaCursor;
+use silica_sdk::pkg::app::SLOT_COMPOSITOR;
+use silica_sdk::surface::{SIG_COMPOSITOR_RESTART, SurfaceSpec};
+use silica_sdk::{Lost, NativeSurface};
 
-/// Grant slot offset assigned by `sessiond` to `silica.ui.Compositor:surface`.
-const SLOT_COMPOSITOR: u64 = 0;
+/// Bit Servo's `EventLoopWaker` raises on `slots::EVENTS` (bits from 32 up
+/// are the program's own; the parent's and the SDK's are below).
+pub const WAKE_BADGE_SERVO: u64 = 1 << 32;
 
-/// Event ring geometry matching `compositor` (`silica_rt::ring` header + 128 x 16-byte records).
-const EVENT_RING_BITS: u8 = 12; // 4 KiB
-const EVENT_RING_CAPACITY: u32 = 128;
-const EVENT_RING_MASK: u32 = EVENT_RING_CAPACITY - 1;
-const RING_HEADER: usize = 64;
-const RING_TAIL_OFF: usize = 0;
-const RING_SLEEPING_OFF: usize = 4;
-const RING_HEAD_OFF: usize = 32;
+/// Smallest window the browser chrome lays out in.
+const MIN_WIDTH: u32 = 320;
+const MIN_HEIGHT: u32 = 240;
 
-/// Notification badge bits multiplexed on the main thread's single wakeup `Notification`.
-pub const WAKE_BADGE_EVENTS: u64 = 1 << 0;
-pub const WAKE_BADGE_SERVO: u64 = 1 << 1;
-
-/// `servo::EventLoopWaker` backed by a badged Silica kernel `Notification`.
+/// `servo::EventLoopWaker` signalling the program's own notification.
 pub struct SilicaEventLoopWaker {
     cap: Arc<CapHandle>,
-}
-
-impl SilicaEventLoopWaker {
-    pub fn new(cap: CapHandle) -> Self {
-        Self { cap: Arc::new(cap) }
-    }
 }
 
 impl EventLoopWaker for SilicaEventLoopWaker {
@@ -58,132 +51,77 @@ impl EventLoopWaker for SilicaEventLoopWaker {
     }
 }
 
-/// Live Silica compositor window surface backed by a client-lent BGRA8888 `Frame`.
+/// What woke the event loop.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Wake {
+    /// A new compositor is up: connect to it again.
+    pub compositor_restarted: bool,
+}
+
+/// Servo's window surface.
 pub struct SilicaSurface {
-    surface: surface::Client<NativeChannel, CapHandle>,
-    pixel_mem: OwnedMem,
-    pixel_bits: u8,
-    event_ring: OwnedMem,
-    event_head: u32,
-    wake_note: Arc<OwnedObject>,
-    width: u32,
-    height: u32,
+    inner: NativeSurface,
     screen_width: u32,
     screen_height: u32,
-    dark_theme: bool,
-    focused: bool,
     closed: bool,
-    last_title: String,
-    last_cursor: SilicaCursor,
 }
 
 impl SilicaSurface {
-    /// Connect to `silica.ui.Compositor`, create a window surface, attach the
-    /// 4 KiB input event ring, and lend the initial BGRA8888 pixel frame.
+    /// Connect to the compositor granted at `SLOT_COMPOSITOR`, create a
+    /// window, and return it with the waker Servo signals.
     pub fn connect(
         title: &str,
         app_id: &str,
         initial_width: u32,
         initial_height: u32,
     ) -> Result<(Self, SilicaEventLoopWaker), String> {
-        let comp_ch = NativeChannel::new(grant_slot(SLOT_COMPOSITOR));
-        let mut comp = compositor::Client::<NativeChannel, CapHandle>::from(comp_ch);
-
-        // Query active primary display geometry.
-        let (screen_width, screen_height) = match comp.displays() {
-            Ok(rep) => {
-                let primary = rep
-                    .displays
-                    .iter()
-                    .find(|d| d.primary)
-                    .or_else(|| rep.displays.iter().next());
-                match primary {
-                    Some(d) => (d.width.max(640), d.height.max(480)),
-                    None => (1280, 800),
-                }
-            },
-            Err(e) => {
-                warn!("compositor.displays() failed: {e:?}");
-                (1280, 800)
-            },
+        let spec = SurfaceSpec {
+            title: title.to_owned(),
+            app_id: app_id.to_owned(),
+            role: SurfaceRole::Normal,
+            min_width: MIN_WIDTH,
+            min_height: MIN_HEIGHT,
+            glass_height: 0,
         };
-
-        let want_w = initial_width.clamp(320, screen_width);
-        let want_h = initial_height.clamp(240, screen_height);
-
-        let created = comp
-            .create_surface(title, app_id, SurfaceRole::Normal, want_w, want_h)
-            .map_err(|e| format!("create_surface failed: {e:?}"))?;
-        let mut surface =
-            surface::Client::<NativeChannel, CapHandle>::from(NativeChannel::owned(created.surface));
-
-        let wake_note = Arc::new(
-            OwnedObject::new(ObjectType::Notification, 0)
-                .ok_or_else(|| "alloc wake notification failed".to_owned())?,
+        let mut inner = NativeSurface::on(
+            grant_slot(SLOT_COMPOSITOR),
+            spec,
+            initial_width,
+            initial_height,
         );
-        let event_note_cap = wake_note
-            .derive(rights::WRITE, WAKE_BADGE_EVENTS)
-            .ok_or_else(|| "derive event notification failed".to_owned())?;
-        let servo_wake_cap = wake_note
-            .derive(rights::WRITE, WAKE_BADGE_SERVO)
-            .ok_or_else(|| "derive servo wake notification failed".to_owned())?;
-
-        let event_ring = OwnedMem::new(EVENT_RING_BITS)
-            .ok_or_else(|| "alloc 4 KiB event ring failed".to_owned())?;
-        unsafe {
-            core::ptr::write_bytes(event_ring.as_mut_ptr(), 0, event_ring.len());
-        }
-        let ring_cap = event_ring
-            .derive_frame(true)
-            .ok_or_else(|| "derive event ring cap failed".to_owned())?;
-
-        let attached = surface
-            .attach_events(ring_cap, event_note_cap)
-            .map_err(|e| format!("attach_events failed: {e:?}"))?;
-        let cfg = attached.configure;
-        let width = cfg.width.max(320);
-        let height = cfg.height.max(240);
-        let dark_theme = cfg.dark_theme;
-        let focused = cfg.focused;
-        if cfg.serial != 0 {
-            let _ = surface.ack_configure(cfg.serial);
-        }
-
-        let (pixel_mem, pixel_bits) = alloc_pixel_frame(width, height)?;
-        let pixel_cap = pixel_mem
-            .derive_frame(false)
-            .ok_or_else(|| "derive pixel frame cap failed".to_owned())?;
-        surface
-            .attach(pixel_cap, width, height, width)
-            .map_err(|e| format!("surface.attach failed: {e:?}"))?;
-
-        let this = Self {
-            surface,
-            pixel_mem,
-            pixel_bits,
-            event_ring,
-            event_head: 0,
-            wake_note,
-            width,
-            height,
-            screen_width,
-            screen_height,
-            dark_theme,
-            focused,
-            closed: cfg.closed,
-            last_title: title.to_owned(),
-            last_cursor: SilicaCursor::Default,
+        let (screen_width, screen_height) = match inner.compositor().displays() {
+            Ok(rep) => rep
+                .displays
+                .iter()
+                .find(|d| d.primary)
+                .or_else(|| rep.displays.iter().next())
+                .map(|d| (d.width, d.height))
+                .unwrap_or((initial_width, initial_height)),
+            Err(e) => return Err(format!("compositor.displays failed: {e:?}")),
         };
-        let waker = SilicaEventLoopWaker::new(servo_wake_cap);
-        Ok((this, waker))
+        if !inner.connect(None) {
+            return Err(format!("compositor refused the surface ({:?})", inner.lost()));
+        }
+        let cap = CapHandle::derive(slots::EVENTS, rights::WRITE, WAKE_BADGE_SERVO)
+            .ok_or_else(|| "no EVENTS notification to wake on".to_owned())?;
+        let waker = SilicaEventLoopWaker { cap: Arc::new(cap) };
+        Ok((
+            Self {
+                inner,
+                screen_width,
+                screen_height,
+                closed: false,
+            },
+            waker,
+        ))
     }
 
     pub fn width(&self) -> u32 {
-        self.width
+        self.inner.width()
     }
 
     pub fn height(&self) -> u32 {
-        self.height
+        self.inner.height()
     }
 
     pub fn screen_size(&self) -> (u32, u32) {
@@ -191,90 +129,55 @@ impl SilicaSurface {
     }
 
     pub fn dark_theme(&self) -> bool {
-        self.dark_theme
+        self.inner.dark_theme()
     }
 
     pub fn focused(&self) -> bool {
-        self.focused
+        self.inner.focused()
     }
 
+    /// Whether the window was closed, or its surface revoked: the browser exits.
     pub fn is_closed(&self) -> bool {
-        self.closed
-    }
-
-    pub fn set_dark_theme(&mut self, dark: bool) {
-        self.dark_theme = dark;
-    }
-
-    pub fn set_focused(&mut self, focused: bool) {
-        self.focused = focused;
+        self.closed || self.inner.lost() == Some(Lost::Revoked)
     }
 
     pub fn mark_closed(&mut self) {
         self.closed = true;
     }
 
-    /// Mutable view of the BGRA8888 surface framebuffer (`width * height * 4` bytes).
-    pub fn pixels_mut(&mut self) -> &mut [u8] {
-        let len = (self.width as usize)
-            .saturating_mul(self.height as usize)
-            .saturating_mul(4)
-            .min(self.pixel_mem.len());
-        unsafe { core::slice::from_raw_parts_mut(self.pixel_mem.as_mut_ptr(), len) }
+    /// Connect to the new compositor after a restart.
+    pub fn reconnect(&mut self) -> bool {
+        self.inner.connect(None)
     }
 
-    /// Resize the client-lent pixel frame after receiving `UiEvent::Configure`.
-    pub fn resize(&mut self, new_w: u32, new_h: u32) -> bool {
-        let new_w = new_w.clamp(160, 3840);
-        let new_h = new_h.clamp(120, 2160);
-        if new_w == self.width && new_h == self.height {
-            return false;
-        }
-        let needed_bits = frame_bits_for(new_w, new_h);
-        if needed_bits > self.pixel_bits {
-            let Ok((mem, bits)) = alloc_pixel_frame(new_w, new_h) else {
-                warn!("failed to grow pixel frame to {new_w}x{new_h}");
-                return false;
-            };
-            self.pixel_mem = mem;
-            self.pixel_bits = bits;
-        }
-        let Some(cap) = self.pixel_mem.derive_frame(false) else {
-            return false;
-        };
-        if let Err(e) = self.surface.attach(cap, new_w, new_h, new_w) {
-            warn!("surface.attach({new_w}x{new_h}) failed: {e:?}");
-            return false;
-        }
-        self.width = new_w;
-        self.height = new_h;
-        true
+    /// Drain queued events; configure, focus and theme are already applied,
+    /// and a `Configure` carries the size of the buffers now attached.
+    pub fn poll_events(&mut self, out: &mut Vec<UiEvent>) {
+        self.inner.poll_events(out);
     }
 
-    /// Present the full surface framebuffer to the compositor.
+    /// Sleep until the compositor, `sessiond` or Servo signals.
+    pub fn wait(&self) -> Wake {
+        let bits = wait_notification(slots::EVENTS, WaitMode::Forever).unwrap_or(0);
+        Wake {
+            compositor_restarted: bits & SIG_COMPOSITOR_RESTART != 0,
+        }
+    }
+
+    /// The frame being drawn (the one the compositor is not showing).
+    pub fn frame_mut(&mut self) -> Option<Frame<'_>> {
+        let (words, width, height) = self.inner.frame()?;
+        Some(Frame { words, width, height })
+    }
+
+    /// Show the frame drawn since the last commit.
     pub fn commit_full(&mut self) {
-        let damage = [SilicaRect {
-            x: 0,
-            y: 0,
-            width: self.width,
-            height: self.height,
-        }];
-        if let Err(e) = self
-            .surface
-            .commit(silica_idl_rt::Array::new(&damage), None)
-        {
-            warn!("surface.commit failed: {e:?}");
-        }
+        self.inner.commit(&[]);
     }
 
-    /// Update the window title displayed in Silica's desktop chrome and dock.
+    /// Update the window title shown in the header and Dock.
     pub fn set_title(&mut self, title: &str) {
-        if self.last_title == title {
-            return;
-        }
-        self.last_title.clear();
-        self.last_title.push_str(title);
-        let _ = self.surface.set_title(title, "org.servo.browser");
+        self.inner.set_title(title);
     }
 
     /// Update the desktop pointer cursor shape.
@@ -284,12 +187,14 @@ impl SilicaSurface {
             ServoCursor::Pointer => SilicaCursor::Pointer,
             ServoCursor::Grab => SilicaCursor::Grab,
             ServoCursor::Grabbing => SilicaCursor::Grabbing,
-            ServoCursor::EResize | ServoCursor::WResize | ServoCursor::EwResize | ServoCursor::ColResize => {
-                SilicaCursor::ResizeEw
-            },
-            ServoCursor::NResize | ServoCursor::SResize | ServoCursor::NsResize | ServoCursor::RowResize => {
-                SilicaCursor::ResizeNs
-            },
+            ServoCursor::EResize |
+            ServoCursor::WResize |
+            ServoCursor::EwResize |
+            ServoCursor::ColResize => SilicaCursor::ResizeEw,
+            ServoCursor::NResize |
+            ServoCursor::SResize |
+            ServoCursor::NsResize |
+            ServoCursor::RowResize => SilicaCursor::ResizeNs,
             ServoCursor::NwResize | ServoCursor::SeResize | ServoCursor::NwseResize => {
                 SilicaCursor::ResizeNwse
             },
@@ -299,98 +204,35 @@ impl SilicaSurface {
             ServoCursor::NotAllowed | ServoCursor::NoDrop => SilicaCursor::NotAllowed,
             _ => SilicaCursor::Default,
         };
-        if mapped != self.last_cursor {
-            self.last_cursor = mapped;
-            let _ = self.surface.set_cursor(mapped);
-        }
+        self.inner.set_cursor(mapped);
     }
 
-    pub fn clipboard_set(&mut self, text: &str) {
-        let truncated = if text.len() > 4096 {
-            let mut end = 4096;
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            &text[..end]
-        } else {
-            text
-        };
-        let _ = self.surface.clipboard_set(truncated);
+    /// Copy text to the desktop clipboard. Text over the protocol's 4 KiB
+    /// limit is not copied (a truncated copy would paste something the
+    /// user never selected).
+    pub fn clipboard_set(&mut self, text: &str) -> bool {
+        text.len() <= 4096 && self.inner.clipboard_set(text)
     }
 
     pub fn clipboard_get(&mut self) -> Option<String> {
-        self.surface.clipboard_get().ok().map(|r| r.text.to_owned())
-    }
-
-    /// Pop the next decoded `UiEvent` from the client-lent event ring without syscalls.
-    pub fn pop_event(&mut self) -> Option<UiEvent> {
-        loop {
-            let tail = self.ring_word(RING_TAIL_OFF).load(Ordering::Acquire);
-            let avail = tail.wrapping_sub(self.event_head);
-            if avail == 0 {
-                return None;
-            }
-            if avail > EVENT_RING_CAPACITY {
-                // Ring overrun or peer reset; resynchronize to producer tail.
-                self.event_head = tail;
-                self.ring_word(RING_HEAD_OFF).store(self.event_head, Ordering::Release);
-                return None;
-            }
-            let slot_off = RING_HEADER + ((self.event_head & EVENT_RING_MASK) as usize) * RECORD_SIZE;
-            let mut raw = [0u8; RECORD_SIZE];
-            unsafe {
-                let src = self.event_ring.as_ptr().add(slot_off) as *const u64;
-                let w0 = core::ptr::read_volatile(src);
-                let w1 = core::ptr::read_volatile(src.add(1));
-                raw[0..8].copy_from_slice(&w0.to_le_bytes());
-                raw[8..16].copy_from_slice(&w1.to_le_bytes());
-            }
-            self.event_head = self.event_head.wrapping_add(1);
-            self.ring_word(RING_HEAD_OFF).store(self.event_head, Ordering::Release);
-            if let Some(ev) = UiEvent::decode(&raw) {
-                return Some(ev);
-            }
-        }
-    }
-
-    /// Arm zero-idle-wakeup sleep on the event ring; returns `false` if an event
-    /// raced in before sleep (caller should drain immediately instead of blocking).
-    pub fn arm_sleep(&self) -> bool {
-        self.ring_word(RING_SLEEPING_OFF).store(1, Ordering::SeqCst);
-        core::sync::atomic::fence(Ordering::SeqCst);
-        let tail = self.ring_word(RING_TAIL_OFF).load(Ordering::Acquire);
-        if tail != self.event_head {
-            self.ring_word(RING_SLEEPING_OFF).store(0, Ordering::SeqCst);
-            return false;
-        }
-        true
-    }
-
-    /// Block on the unified kernel `Notification` (compositor input OR Servo waker).
-    pub fn wait_wake(&self, wait: WaitMode) -> Option<u64> {
-        wait_notification(self.wake_note.slot(), wait)
-    }
-
-    fn ring_word(&self, offset: usize) -> &AtomicU32 {
-        unsafe { &*(self.event_ring.as_ptr().add(offset) as *const AtomicU32) }
+        self.inner.clipboard_get()
     }
 }
 
-fn frame_bits_for(width: u32, height: u32) -> u8 {
-    let bytes = (width as usize)
-        .saturating_mul(height as usize)
-        .saturating_mul(4)
-        .max(4096);
-    let pow2 = bytes.next_power_of_two();
-    (pow2.trailing_zeros() as u8).clamp(12, 26)
+/// The BGRA8888 buffer a frame is drawn into, `width` words per row.
+pub struct Frame<'a> {
+    pub words: &'a mut [u32],
+    pub width: u32,
+    pub height: u32,
 }
 
-fn alloc_pixel_frame(width: u32, height: u32) -> Result<(OwnedMem, u8), String> {
-    let bits = frame_bits_for(width, height);
-    let mem = OwnedMem::new(bits)
-        .ok_or_else(|| format!("alloc BGRA pixel frame (2^{bits} bytes) failed"))?;
-    unsafe {
-        core::ptr::write_bytes(mem.as_mut_ptr(), 0xFF, mem.len());
+impl<'a> Frame<'a> {
+    /// The same pixels as bytes (B, G, R, A), `width * 4` per row.
+    pub fn into_bytes(self) -> &'a mut [u8] {
+        let len = self.words.len() * 4;
+        // SAFETY: `words` is a live, exclusively borrowed `[u32]` that this
+        // consumes; a `u8` view of its bytes has no alignment requirement and
+        // keeps the same lifetime, so the two views never coexist.
+        unsafe { core::slice::from_raw_parts_mut(self.words.as_mut_ptr().cast::<u8>(), len) }
     }
-    Ok((mem, bits))
 }
