@@ -5,6 +5,7 @@ members = [
     "components/svg",
     "components/xpath",
     "ffi/capi",
+    "ports/servo-net",
     "ports/servoshell",
     "tests/capi",
     "tests/unit/*",
@@ -235,6 +236,9 @@ servo_arc = { git = "https://github.com/servo/stylo", rev = "d363b07804a7a35a3da
 sha1 = "0.11"
 sha2 = "0.11"
 sha3 = "0.12"
+silica-idl-rt = { path = "../idl/rt" }
+silica-native = { path = "../media/crates/silica-native" }
+silica-protocols = { path = "../system/protocols" }
 signal-hook-registry = "1.4.8"
 skrifa = "0.49.0"
 smallvec = { version = "1.15", features = ["serde", "union"] }
@@ -249,6 +253,7 @@ stylo_malloc_size_of = { git = "https://github.com/servo/stylo", rev = "d363b078
 stylo_static_prefs = { git = "https://github.com/servo/stylo", rev = "d363b07804a7a35a3daa0674d24447cbc1cd8ed4" }
 stylo_traits = { git = "https://github.com/servo/stylo", rev = "d363b07804a7a35a3daa0674d24447cbc1cd8ed4" }
 surfman = "0.14.0"
+swgl = "0.70.0"
 svgtypes = "0.16"
 swapper = "0.1"
 syn = { version = "2", default-features = false, features = ["clone-impls", "derive", "parsing"] }
@@ -365,6 +370,7 @@ servo-media-gstreamer-render = { version = "=0.9.0", path = "components/media/ba
 servo-media-gstreamer-render-android = { version = "=0.9.0", path = "components/media/backends/gstreamer/render-android" }
 servo-media-gstreamer-render-unix = { version = "=0.9.0", path = "components/media/backends/gstreamer/render-unix" }
 servo-media-ohos = { version = "=0.9.0", path = "components/media/backends/ohos" }
+servo-media-silica = { version = "=0.9.0", path = "components/media/backends/silica" }
 servo-media-player = { version = "=0.9.0", path = "components/media/player" }
 servo-media-streams = { version = "=0.9.0", path = "components/media/streams" }
 servo-media-traits = { version = "=0.9.0", path = "components/media/traits" }
@@ -466,6 +472,24 @@ lto = "thin"
 codegen-units = 1
 
 [patch.crates-io]
+aws-lc-sys = { path = "patches/aws-lc-sys" }
+bindgen = { path = "patches/bindgen" }
+freetype-sys = { path = "patches/freetype-sys" }
+libc = { path = "../mlibc/crates/libc" }
+getrandom = { path = "patches/getrandom-0.4" }
+imsz = { path = "patches/imsz" }
+mio = { path = "patches/mio" }
+mozjs_sys = { path = "patches/mozjs_sys" }
+rustls-platform-verifier = { path = "patches/rustls-platform-verifier" }
+socket2 = { path = "patches/socket2" }
+surfman = { path = "patches/surfman" }
+tokio = { path = "patches/tokio" }
+url = { path = "patches/url" }
+webdriver = { path = "patches/webdriver" }
+wr_glyph_rasterizer = { path = "patches/wr_glyph_rasterizer" }
+
+[patch."https://github.com/servo/stylo"]
+stylo = { path = "patches/stylo" }
 # If you need to temporarily test Servo with a local fork of some upstream
 # crate, add that here. Use the form:
 #

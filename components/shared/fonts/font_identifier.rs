@@ -24,7 +24,12 @@ impl FontIdentifier {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "silica"
+))]
 mod platform {
     use std::fs::File;
     use std::path::{Path, PathBuf};
@@ -66,15 +71,26 @@ mod platform {
             }
         }
 
-        #[expect(unsafe_code)]
+        #[cfg_attr(not(target_os = "silica"), expect(unsafe_code))]
         pub fn font_data_and_index(&self) -> Option<FontDataAndIndex> {
-            let file = File::open(Path::new(&*self.path)).ok()?;
-            let mmap = unsafe { Mmap::map(&file).ok()? };
+            #[cfg(target_os = "silica")]
+            {
+                let bytes = std::fs::read(Path::new(&*self.path)).ok()?;
+                Some(FontDataAndIndex {
+                    data: FontData::from_vec(bytes),
+                    index: self.face_index as u32,
+                })
+            }
+            #[cfg(not(target_os = "silica"))]
+            {
+                let file = File::open(Path::new(&*self.path)).ok()?;
+                let mmap = unsafe { Mmap::map(&file).ok()? };
 
-            Some(FontDataAndIndex {
-                data: FontData::from_mmap(mmap),
-                index: self.face_index as u32,
-            })
+                Some(FontDataAndIndex {
+                    data: FontData::from_mmap(mmap),
+                    index: self.face_index as u32,
+                })
+            }
         }
 
         /// Fontconfig and FreeType use a packed format to represent face and

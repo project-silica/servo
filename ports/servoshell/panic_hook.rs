@@ -4,7 +4,9 @@
 
 use std::io::Write;
 use std::panic::PanicHookInfo;
-use std::{env, thread};
+#[cfg(not(any(target_os = "android", target_os = "silica")))]
+use std::env;
+use std::thread;
 
 use log::{error, warn};
 use servo::{opts, should_panic_hook_suppress_termination};
@@ -36,6 +38,7 @@ pub(crate) fn panic_hook(info: &PanicHookInfo) {
     } else {
         let _ = writeln!(&mut stderr, "{} (thread {})", msg, name);
     }
+    #[cfg(not(any(target_os = "android", target_os = "silica")))]
     if env::var("RUST_BACKTRACE").is_ok() {
         let _ = crate::backtrace::print(&mut stderr);
     }
@@ -47,7 +50,10 @@ pub(crate) fn panic_hook(info: &PanicHookInfo) {
         if opts::get().hard_fail && !opts::get().multiprocess {
             // When we are exiting due to a hard-failure mode, we trigger a segfault so that crash
             // tests detect that we crashed. If we exit normally it just looks like a non-crash exit.
+            #[cfg(not(target_os = "silica"))]
             raise_signal_or_exit_with_error(libc::SIGSEGV);
+            #[cfg(target_os = "silica")]
+            raise_signal_or_exit_with_error(11);
         }
         error!("{}", msg);
     }

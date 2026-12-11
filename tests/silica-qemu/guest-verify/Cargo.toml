@@ -1,0 +1,16 @@
+[package]
+name = "servoverify"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+silica-idl-rt = { path = "../../../../idl/rt" }
+silica-native = { path = "../../../../media/crates/silica-native" }
+silica-pkg = { path = "../../../../system/storage/pkg" }
+silica-protocols = { path = "../../../../system/protocols" }
+
+[patch.crates-io]
+libc = { path = "../../../../mlibc/crates/libc" }
+
+[workspace]

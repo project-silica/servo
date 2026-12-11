@@ -207,7 +207,9 @@ impl Painter {
 
         // Use same texture upload method as Gecko with ANGLE:
         // https://searchfox.org/mozilla-central/source/gfx/webrender_bindings/src/bindings.rs#1215-1219
-        let upload_method = if webrender_gl.get_string(RENDERER).starts_with("ANGLE") {
+        let upload_method = if cfg!(target_os = "silica")
+            || webrender_gl.get_string(RENDERER).starts_with("ANGLE")
+        {
             UploadMethod::Immediate
         } else {
             UploadMethod::PixelBuffer(ONE_TIME_USAGE_HINT)
@@ -216,6 +218,8 @@ impl Painter {
             .map(|i| i.get())
             .unwrap_or(pref!(thread_pool_fallback_workers) as usize)
             .min(pref!(thread_pool_webrender_workers_max).max(1) as usize);
+        #[cfg(target_os = "silica")]
+        let worker_threads = worker_threads.min(2);
         let workers = Some(Arc::new(
             rayon::ThreadPoolBuilder::new()
                 .num_threads(worker_threads)
@@ -231,38 +235,58 @@ impl Painter {
         ));
 
         let painter_id = PainterId::next();
+        #[allow(unused_mut)]
+        let mut wr_options = webrender::WebRenderOptions {
+            // We force the use of optimized shaders here because rendering is broken
+            // on Android emulators with unoptimized shaders. This is due to a known
+            // issue in the emulator's OpenGL emulation layer.
+            // See: https://github.com/servo/servo/issues/31726
+            use_optimized_shaders: true,
+            resource_override_path: opts::get().shaders_path.clone(),
+            debug_flags: webrender::DebugFlags::empty(),
+            precache_flags: if pref!(gfx_precache_shaders) {
+                ShaderPrecacheFlags::FULL_COMPILE
+            } else {
+                ShaderPrecacheFlags::empty()
+            },
+            enable_aa: pref!(gfx_text_antialiasing_enabled),
+            enable_subpixel_aa: pref!(gfx_subpixel_text_antialiasing_enabled),
+            allow_texture_swizzling: pref!(gfx_texture_swizzling_enabled),
+            enable_dithering: true,
+            clear_color,
+            upload_method,
+            workers,
+            size_of_op: Some(servo_allocator::usable_size),
+            // This ensures that we can use the `PainterId` as the `IdNamespace`, which allows mapping
+            // from `FontKey`, `FontInstanceKey`, and `ImageKey` back to `PainterId`.
+            namespace_alloc_by_client: true,
+            render_backend_hooks: Some(Box::new(BoostWebRenderThread)),
+            scene_builder_hooks: Some(Box::new(BoostWebRenderThread)),
+            shared_font_namespace: Some(painter_id.into()),
+            ..Default::default()
+        };
+        #[cfg(target_os = "silica")]
+        {
+            // Size software WebRender (SWGL) atlases for bounded Silica Untyped budgets
+            // and L2/L3 cache locality (avoids multi-tens-of-MiB 2048x2048 texture arrays).
+            wr_options.max_internal_texture_size = Some(2048);
+            wr_options.max_shared_surface_size = 1024;
+            wr_options.image_tiling_threshold = 1024;
+            wr_options.texture_cache_config = webrender::TextureCacheConfig {
+                color8_linear_texture_size: 1024,
+                color8_nearest_texture_size: 512,
+                color8_glyph_texture_size: 1024,
+                alpha8_texture_size: 512,
+                alpha8_glyph_texture_size: 1024,
+                alpha16_texture_size: 256,
+            };
+            wr_options.clear_caches_with_quads = false;
+            wr_options.enable_debugger = false;
+        }
         let (mut webrender_renderer, webrender_api_sender) = webrender::create_webrender_instance(
             webrender_gl.clone(),
             Box::new(RenderNotifier::new(painter_id, paint.paint_proxy.clone())),
-            webrender::WebRenderOptions {
-                // We force the use of optimized shaders here because rendering is broken
-                // on Android emulators with unoptimized shaders. This is due to a known
-                // issue in the emulator's OpenGL emulation layer.
-                // See: https://github.com/servo/servo/issues/31726
-                use_optimized_shaders: true,
-                resource_override_path: opts::get().shaders_path.clone(),
-                debug_flags: webrender::DebugFlags::empty(),
-                precache_flags: if pref!(gfx_precache_shaders) {
-                    ShaderPrecacheFlags::FULL_COMPILE
-                } else {
-                    ShaderPrecacheFlags::empty()
-                },
-                enable_aa: pref!(gfx_text_antialiasing_enabled),
-                enable_subpixel_aa: pref!(gfx_subpixel_text_antialiasing_enabled),
-                allow_texture_swizzling: pref!(gfx_texture_swizzling_enabled),
-                enable_dithering: true,
-                clear_color,
-                upload_method,
-                workers,
-                size_of_op: Some(servo_allocator::usable_size),
-                // This ensures that we can use the `PainterId` as the `IdNamespace`, which allows mapping
-                // from `FontKey`, `FontInstanceKey`, and `ImageKey` back to `PainterId`.
-                namespace_alloc_by_client: true,
-                render_backend_hooks: Some(Box::new(BoostWebRenderThread)),
-                scene_builder_hooks: Some(Box::new(BoostWebRenderThread)),
-                shared_font_namespace: Some(painter_id.into()),
-                ..Default::default()
-            },
+            wr_options,
             None,
         )
         .expect("Unable to initialize WebRender.");

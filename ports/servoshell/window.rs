@@ -4,7 +4,7 @@
 
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::rc::Rc;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "silica"))]
 use std::sync::atomic::AtomicU64;
 
 use euclid::Scale;
@@ -32,7 +32,7 @@ pub(crate) const LINE_WIDTH: f32 = 76.0;
 #[cfg_attr(any(target_os = "android", target_env = "ohos"), expect(dead_code))]
 pub(crate) const MIN_WINDOW_INNER_SIZE: DeviceIntSize = DeviceIntSize::new(100, 100);
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "silica"))]
 static SERVOSHELL_WINDOW_ID: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Copy, Clone, Debug, Eq, Hash, PartialEq, PartialOrd, Ord)]
@@ -51,7 +51,7 @@ impl From<u32> for ServoShellWindowId {
 }
 
 impl ServoShellWindowId {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "silica"))]
     pub(crate) fn next() -> ServoShellWindowId {
         ServoShellWindowId(SERVOSHELL_WINDOW_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
     }
@@ -138,7 +138,7 @@ impl ServoShellWindow {
 
         #[cfg(all(
             feature = "gamepad",
-            not(any(target_os = "android", target_env = "ohos"))
+            not(any(target_os = "android", target_env = "ohos", target_os = "silica"))
         ))]
         if let Some(gamepad_delegate) = state.gamepad_delegate() {
             webview_builder = webview_builder.gamepad_delegate(gamepad_delegate);
@@ -457,7 +457,7 @@ pub(crate) trait PlatformWindow {
     fn set_cursor(&self, _cursor: Cursor) {}
     #[cfg(all(
         feature = "webxr",
-        not(any(target_os = "android", target_env = "ohos"))
+        not(any(target_os = "android", target_env = "ohos", target_os = "silica"))
     ))]
     fn new_glwindow(
         &self,
@@ -497,9 +497,15 @@ pub(crate) trait PlatformWindow {
     fn notify_crashed(&self, _: WebView, _reason: String, _backtrace: Option<String>) {}
     fn show_console_message(&self, _level: ConsoleLogLevel, _message: &str) {}
 
-    #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+    #[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "silica")))]
     /// If this window is a headed window, access the concrete type.
     fn as_headed_window(&self) -> Option<&crate::desktop::headed_window::HeadedWindow> {
+        None
+    }
+
+    #[cfg(target_os = "silica")]
+    /// If this window is a Silica compositor window, access the concrete type.
+    fn as_silica_window(&self) -> Option<&crate::silica::window::SilicaWindow> {
         None
     }
 

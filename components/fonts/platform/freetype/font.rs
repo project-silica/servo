@@ -95,19 +95,30 @@ impl PlatformFontMethods for PlatformFont {
     ) -> Result<PlatformFont, &'static str> {
         let library = FreeTypeLibraryHandle::get().lock();
 
-        let Ok(memory_mapped_font_data) = File::open(&*font_identifier.path)
-            .and_then(|file| unsafe { Mmap::map(&file) })
-            .map(Arc::new)
-        else {
-            return Err("Could not memory map font");
+        #[cfg(target_os = "silica")]
+        let (backing_store, font_data) = {
+            let bytes =
+                std::fs::read(&*font_identifier.path).map_err(|_| "Could not read font file")?;
+            let data = FontData::from_vec(bytes);
+            (FontBackingStore::Web(data.clone()), data)
+        };
+
+        #[cfg(not(target_os = "silica"))]
+        let (backing_store, font_data) = {
+            let Ok(memory_mapped_font_data) = File::open(&*font_identifier.path)
+                .and_then(|file| unsafe { Mmap::map(&file) })
+                .map(Arc::new)
+            else {
+                return Err("Could not memory map font");
+            };
+            (
+                FontBackingStore::Local(memory_mapped_font_data.clone()),
+                FontData::MemoryMapped(memory_mapped_font_data),
+            )
         };
 
         let face_index = font_identifier.face_index_for_freetype();
-        let face = FreeTypeFace::new_from_memory(
-            &library,
-            FontBackingStore::Local(memory_mapped_font_data.clone()),
-            face_index,
-        )?;
+        let face = FreeTypeFace::new_from_memory(&library, backing_store, face_index)?;
 
         let (requested_face_size, actual_face_size) = match requested_size {
             Some(requested_size) => (requested_size, face.set_size(requested_size)?),
@@ -120,7 +131,7 @@ impl PlatformFontMethods for PlatformFont {
             actual_face_size,
             synthetic_bold: false,
             data_and_index: FontDataAndIndex {
-                data: FontData::MemoryMapped(memory_mapped_font_data),
+                data: font_data,
                 index: font_identifier.index(),
             },
         })

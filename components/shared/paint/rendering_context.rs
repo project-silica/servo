@@ -983,6 +983,180 @@ fn print_diagnostics_information_on_context_creation_failure(
     println!("===============================================================\n");
 }
 
+/// Software WebRender rendering context backed directly by Mozilla `swgl` for Silica.
+///
+/// Renders WebRender output directly into a BGRA8888 pixel buffer with zero
+/// X11/Wayland/EGL/Mesa dependencies, ready to blit directly into a lent
+/// `silica.ui.Surface` `Frame`.
+#[cfg(target_os = "silica")]
+pub struct SilicaRenderingContext {
+    swgl: Rc<swgl::Context>,
+    glow_gl: Arc<glow::Context>,
+    size: Cell<PhysicalSize<u32>>,
+    pixels: RefCell<Vec<u32>>,
+    refresh_driver: Option<Rc<dyn RefreshDriver>>,
+}
+
+#[cfg(target_os = "silica")]
+impl Drop for SilicaRenderingContext {
+    fn drop(&mut self) {
+        self.swgl.destroy();
+    }
+}
+
+#[cfg(target_os = "silica")]
+impl SilicaRenderingContext {
+    #[expect(unsafe_code)]
+    pub fn new(
+        size: PhysicalSize<u32>,
+        refresh_driver: Option<Rc<dyn RefreshDriver>>,
+    ) -> Result<Self, Error> {
+        let width = size.width.max(1);
+        let height = size.height.max(1);
+        let swgl = Rc::new(swgl::Context::create());
+        swgl.make_current();
+
+        let mut pixels = vec![0xFFFF_FFFFu32; (width as usize) * (height as usize)];
+        swgl.init_default_framebuffer(
+            0,
+            0,
+            width as i32,
+            height as i32,
+            (width * 4) as i32,
+            pixels.as_mut_ptr() as *mut std::ffi::c_void,
+        );
+
+        unsafe extern "C" fn dummy_get_string(name: u32) -> *const u8 {
+            match name {
+                0x1F02 => c"3.2 Software WebRender (Silica)".as_ptr() as *const u8,
+                _ => c"".as_ptr() as *const u8,
+            }
+        }
+        unsafe extern "C" fn dummy_get_integerv(_pname: u32, data: *mut i32) {
+            if !data.is_null() {
+                unsafe { *data = 0 };
+            }
+        }
+        unsafe extern "C" fn dummy_get_stringi(_name: u32, _index: u32) -> *const u8 {
+            c"".as_ptr() as *const u8
+        }
+        unsafe extern "C" fn dummy_get_error() -> u32 {
+            0
+        }
+
+        let glow_gl = unsafe {
+            glow::Context::from_loader_function(|name| match name {
+                "glGetString" => dummy_get_string as *const std::ffi::c_void,
+                "glGetIntegerv" => dummy_get_integerv as *const std::ffi::c_void,
+                "glGetStringi" => dummy_get_stringi as *const std::ffi::c_void,
+                "glGetError" => dummy_get_error as *const std::ffi::c_void,
+                _ => std::ptr::null(),
+            })
+        };
+
+        Ok(Self {
+            swgl,
+            glow_gl: Arc::new(glow_gl),
+            size: Cell::new(PhysicalSize::new(width, height)),
+            pixels: RefCell::new(pixels),
+            refresh_driver,
+        })
+    }
+
+    /// Blit the rendered BGRA8888 viewport into a destination BGRA8888 surface
+    /// starting at `(dst_x, dst_y)` with stride `dst_stride_px` (in u32 pixels).
+    ///
+    /// WebRender renders into `swgl`'s default framebuffer in OpenGL bottom-up
+    /// row order, so rows are flipped to top-down display order during copy.
+    pub fn blit_to_bgra(
+        &self,
+        dst: &mut [u32],
+        dst_stride_px: usize,
+        dst_x: usize,
+        dst_y: usize,
+        dst_height: usize,
+    ) {
+        self.swgl.finish();
+        let size = self.size.get();
+        let w = size.width as usize;
+        let h = size.height as usize;
+        let pixels = self.pixels.borrow();
+        if pixels.len() < w * h || dst_x >= dst_stride_px {
+            return;
+        }
+        let copy_w = w.min(dst_stride_px - dst_x);
+        let copy_h = h.min(dst_height.saturating_sub(dst_y));
+        for row in 0..copy_h {
+            // SWGL default framebuffer stores row 0 at the bottom of the viewport.
+            let src_row = (h - 1 - row) * w;
+            let dst_row = (dst_y + row) * dst_stride_px + dst_x;
+            if dst_row + copy_w <= dst.len() && src_row + copy_w <= pixels.len() {
+                dst[dst_row..dst_row + copy_w].copy_from_slice(&pixels[src_row..src_row + copy_w]);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "silica")]
+impl RenderingContext for SilicaRenderingContext {
+    fn prepare_for_rendering(&self) {
+        self.swgl.make_current();
+        self.swgl.bind_framebuffer(gl::FRAMEBUFFER, 0);
+    }
+
+    fn read_to_image(&self, source_rectangle: DeviceIntRect) -> Option<RgbaImage> {
+        self.swgl.make_current();
+        self.swgl.finish();
+        Framebuffer::read_framebuffer_to_image(&(self.swgl.clone() as Rc<dyn Gl>), 0, source_rectangle)
+    }
+
+    fn size(&self) -> PhysicalSize<u32> {
+        self.size.get()
+    }
+
+    fn resize(&self, size: PhysicalSize<u32>) {
+        let width = size.width.max(1);
+        let height = size.height.max(1);
+        let cur = self.size.get();
+        if cur.width == width && cur.height == height {
+            return;
+        }
+        self.swgl.make_current();
+        let mut pixels = self.pixels.borrow_mut();
+        pixels.resize((width as usize) * (height as usize), 0xFFFF_FFFFu32);
+        self.swgl.init_default_framebuffer(
+            0,
+            0,
+            width as i32,
+            height as i32,
+            (width * 4) as i32,
+            pixels.as_mut_ptr() as *mut std::ffi::c_void,
+        );
+        self.size.set(PhysicalSize::new(width, height));
+    }
+
+    fn present(&self) {
+        self.swgl.finish();
+    }
+
+    fn make_current(&self) -> Result<(), Error> {
+        self.swgl.make_current();
+        Ok(())
+    }
+
+    fn gleam_gl_api(&self) -> Rc<dyn Gl> {
+        self.swgl.clone()
+    }
+
+    fn glow_gl_api(&self) -> Arc<glow::Context> {
+        self.glow_gl.clone()
+    }
+
+    fn refresh_driver(&self) -> Option<Rc<dyn RefreshDriver>> {
+        self.refresh_driver.clone()
+    }
+}
+
 #[cfg(test)]
 mod test {
     use dpi::PhysicalSize;

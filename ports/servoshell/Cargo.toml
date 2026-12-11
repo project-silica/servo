@@ -115,7 +115,7 @@ jni = { workspace = true }
 # Like Gecko, replace the system allocator with jemalloc.
 servo-allocator = { workspace = true, features = ["use-jemalloc"] }
 
-[target.'cfg(not(target_os = "android"))'.dependencies]
+[target.'cfg(not(any(target_os = "android", target_os = "silica")))'.dependencies]
 backtrace = { workspace = true }
 
 [target.'cfg(target_env = "ohos")'.dependencies]
@@ -143,7 +143,7 @@ serde_json = { workspace = true }
 servo-base = { workspace = true }
 surfman = { workspace = true, features = ["sm-angle-default"] }
 
-[target.'cfg(not(any(target_os = "android", target_env = "ohos")))'.dependencies]
+[target.'cfg(not(any(target_os = "android", target_env = "ohos", target_os = "silica")))'.dependencies]
 dirs = { workspace = true }
 egui = { workspace = true }
 egui-winit = { workspace = true, features = ["accesskit", "clipboard", "wayland"] }
@@ -157,6 +157,17 @@ serde_json = { workspace = true }
 servo-allocator = { workspace = true }
 surfman = { workspace = true, features = ["sm-x11"] }
 winit = { workspace = true }
+
+[target.'cfg(target_os = "silica")'.dependencies]
+egui = { workspace = true }
+itertools = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+servo-allocator = { workspace = true }
+servo-base = { workspace = true }
+silica-idl-rt = { workspace = true }
+silica-native = { workspace = true }
+silica-protocols = { workspace = true }
 
 [target.'cfg(any(all(target_os = "linux", not(target_env = "ohos")), target_os = "macos"))'.dependencies]
 signal-hook-registry = { workspace = true }

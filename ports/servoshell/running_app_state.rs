@@ -12,7 +12,7 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use euclid::Rect;
 #[cfg(all(
     feature = "gamepad",
-    not(any(target_os = "android", target_env = "ohos"))
+    not(any(target_os = "android", target_env = "ohos", target_os = "silica"))
 ))]
 use gilrs::Event;
 use image::{DynamicImage, ImageFormat, RgbaImage};
@@ -24,7 +24,7 @@ use libc::c_char;
 use log::{error, info, warn};
 #[cfg(all(
     feature = "gamepad",
-    not(any(target_os = "android", target_env = "ohos"))
+    not(any(target_os = "android", target_env = "ohos", target_os = "silica"))
 ))]
 use servo::GamepadIndex;
 use servo::{
@@ -40,7 +40,7 @@ use url::Url;
 
 #[cfg(all(
     feature = "gamepad",
-    not(any(target_os = "android", target_env = "ohos"))
+    not(any(target_os = "android", target_env = "ohos", target_os = "silica"))
 ))]
 pub(crate) use crate::desktop::gamepad::ServoshellGamepadDelegate;
 use crate::prefs::{EXPERIMENTAL_PREFS, ServoShellPreferences};
@@ -188,7 +188,7 @@ pub(crate) struct RunningAppState {
     /// May be `None` if gamepad support is disabled or failed to initialize.
     #[cfg(all(
         feature = "gamepad",
-        not(any(target_os = "android", target_env = "ohos"))
+        not(any(target_os = "android", target_env = "ohos", target_os = "silica"))
     ))]
     gamepad_delegate: Option<Rc<ServoshellGamepadDelegate>>,
 
@@ -257,7 +257,7 @@ impl RunningAppState {
         default_preferences: Preferences,
         #[cfg(all(
             feature = "gamepad",
-            not(any(target_os = "android", target_env = "ohos"))
+            not(any(target_os = "android", target_env = "ohos", target_os = "silica"))
         ))]
         gamepad_delegate: Option<Rc<ServoshellGamepadDelegate>>,
     ) -> Self {
@@ -282,7 +282,7 @@ impl RunningAppState {
             focused_window: Default::default(),
             #[cfg(all(
                 feature = "gamepad",
-                not(any(target_os = "android", target_env = "ohos"))
+                not(any(target_os = "android", target_env = "ohos", target_os = "silica"))
             ))]
             gamepad_delegate,
             webdriver_senders: RefCell::default(),
@@ -374,7 +374,7 @@ impl RunningAppState {
 
     #[cfg(all(
         feature = "gamepad",
-        not(any(target_os = "android", target_env = "ohos"))
+        not(any(target_os = "android", target_env = "ohos", target_os = "silica"))
     ))]
     pub(crate) fn gamepad_delegate(&self) -> Option<Rc<ServoshellGamepadDelegate>> {
         self.gamepad_delegate.clone()
@@ -657,7 +657,7 @@ impl RunningAppState {
 
     #[cfg(all(
         feature = "gamepad",
-        not(any(target_os = "android", target_env = "ohos"))
+        not(any(target_os = "android", target_env = "ohos", target_os = "silica"))
     ))]
     pub(crate) fn handle_gamepad_events(
         &self,

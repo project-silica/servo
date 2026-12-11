@@ -53,6 +53,13 @@ CC_x86_64_pc_windows_msvc = "clang-cl.exe"
 CXX_x86_64_pc_windows_msvc = "clang-cl.exe"
 CC_aarch64_pc_windows_msvc = "clang-cl.exe"
 CXX_aarch64_pc_windows_msvc = "clang-cl.exe"
+CC_x86_64_unknown_silica = { value = "support/silica/silica-cc", relative = true }
+CXX_x86_64_unknown_silica = { value = "support/silica/silica-cxx", relative = true }
+AR_x86_64_unknown_silica = "llvm-ar"
+SILICA_SYSROOT = { value = "../target/sysroot-x86_64-silica", relative = true }
+CFLAGS_x86_64_unknown_silica = "-march=x86-64-v3 -fno-pic -fno-stack-protector -ftls-model=local-exec -D__silica__=1 -D_GNU_SOURCE=1"
+CXXFLAGS_x86_64_unknown_silica = "-march=x86-64-v3 -fno-pic -fno-stack-protector -ftls-model=local-exec -D__silica__=1 -D_GNU_SOURCE=1 -D_LIBCPP_PROVIDES_DEFAULT_RUNE_TABLE=1 -D_LIBCPP_USING_GETENTROPY=1"
 
 [build]
+rustc-wrapper = ""
 rustdocflags = ["--document-private-items"]
