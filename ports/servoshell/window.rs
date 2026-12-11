@@ -136,6 +136,10 @@ impl ServoShellWindow {
             .user_content_manager(state.user_content_manager.clone())
             .delegate(state.clone());
 
+        if let Some(clipboard_delegate) = self.platform_window.clipboard_delegate() {
+            webview_builder = webview_builder.clipboard_delegate(clipboard_delegate);
+        }
+
         #[cfg(all(
             feature = "gamepad",
             not(any(target_os = "android", target_env = "ohos", target_os = "silica"))
@@ -516,4 +520,8 @@ pub(crate) trait PlatformWindow {
     }
 
     fn notify_accessibility_tree_update(&self, _: WebView, _: accesskit::TreeUpdate) {}
+
+    fn clipboard_delegate(&self) -> Option<Rc<dyn servo::ClipboardDelegate>> {
+        None
+    }
 }

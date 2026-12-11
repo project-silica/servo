@@ -120,7 +120,13 @@ pub fn hid_usage_to_egui_key(usage: u16) -> Option<egui::Key> {
 }
 
 /// Build a `servo::KeyboardEvent` from a Silica `UiEvent::Key`.
-pub fn silica_key_to_servo(usage: u16, pressed: bool, mods: u8, ch: u32) -> KeyboardEvent {
+pub fn silica_key_to_servo(
+    usage: u16,
+    pressed: bool,
+    repeat: bool,
+    mods: u8,
+    ch: u32,
+) -> KeyboardEvent {
     let state = if pressed {
         KeyState::Down
     } else {
@@ -176,7 +182,7 @@ pub fn silica_key_to_servo(usage: u16, pressed: bool, mods: u8, ch: u32) -> Keyb
         code,
         Location::Standard,
         modifiers,
-        false,
+        repeat,
         false,
     )
 }
