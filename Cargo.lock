@@ -10069,6 +10069,7 @@ dependencies = [
  "silica-idl-rt",
  "silica-native",
  "silica-protocols",
+ "silica-sdk",
  "surfman",
  "tokio",
  "tracing",
@@ -10195,6 +10196,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "silica-crypto"
+version = "0.0.0"
+dependencies = [
+ "silica-formats",
+]
+
+[[package]]
+name = "silica-formats"
+version = "0.0.0"
+
+[[package]]
+name = "silica-fs"
+version = "0.0.0"
+dependencies = [
+ "silica-crypto",
+]
+
+[[package]]
 name = "silica-idl-rt"
 version = "0.0.0"
 
@@ -10204,9 +10223,18 @@ version = "0.0.0"
 
 [[package]]
 name = "silica-native"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "silica-idl-rt",
+ "silica-shm",
+]
+
+[[package]]
+name = "silica-pkg"
+version = "0.0.0"
+dependencies = [
+ "silica-formats",
+ "silica-fs",
 ]
 
 [[package]]
@@ -10215,6 +10243,32 @@ version = "0.0.0"
 dependencies = [
  "silica-idl-rt",
  "silica-idlc",
+]
+
+[[package]]
+name = "silica-sdk"
+version = "0.0.0"
+dependencies = [
+ "silica-idl-rt",
+ "silica-native",
+ "silica-pkg",
+ "silica-protocols",
+ "silica-shm",
+ "silica-ui",
+]
+
+[[package]]
+name = "silica-shm"
+version = "0.0.0"
+
+[[package]]
+name = "silica-ui"
+version = "0.0.0"
+dependencies = [
+ "silica-idl-rt",
+ "silica-protocols",
+ "silica-shm",
+ "ttf-parser",
 ]
 
 [[package]]

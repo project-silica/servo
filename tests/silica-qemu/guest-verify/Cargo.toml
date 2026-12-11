@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 silica-idl-rt = { path = "../../../../idl/rt" }
-silica-native = { path = "../../../../media/crates/silica-native" }
+silica-native = { path = "../../../../system/native" }
 silica-pkg = { path = "../../../../system/storage/pkg" }
 silica-protocols = { path = "../../../../system/protocols" }
 

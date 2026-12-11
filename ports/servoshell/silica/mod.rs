@@ -18,7 +18,6 @@ use std::rc::Rc;
 
 use log::{error, info};
 use servo::{EventLoopWaker, Opts, Preferences, ServoBuilder, UserContentManager};
-use silica_native::WaitMode;
 use url::Url;
 
 use crate::prefs::ServoShellPreferences;
@@ -114,17 +113,16 @@ pub fn main() {
 
     let mut load_complete_logged = false;
 
-    // Zero-idle-wakeup event loop: wakes ONLY on compositor UiEvents or Servo EventLoopWaker.
+    // Zero-idle-wakeup event loop: wakes only on the program's notification
+    // (compositor events, a compositor restart, or Servo's EventLoopWaker).
+    let mut events = Vec::new();
     loop {
-        // 1. Drain all queued compositor input / configure / theme / close events.
-        let mut events = Vec::new();
-        {
-            let mut surf = silica_window.surface_mut();
-            while let Some(ev) = surf.pop_event() {
-                events.push(ev);
-            }
-        }
-        for ev in events {
+        // 1. Drain queued compositor input / configure / theme / close events.
+        // Draining to empty also tells the compositor this side sleeps, so
+        // an event queued from here on signals the notification.
+        events.clear();
+        silica_window.surface_mut().poll_events(&mut events);
+        for ev in events.drain(..) {
             silica_window.handle_ui_event(&running_state, &shell_window, ev);
         }
 
@@ -153,13 +151,14 @@ pub fn main() {
             }
         }
 
-        // 4. Sleep with zero idle wakeups if no events arrived while painting.
-        let should_wait = {
-            let surf = silica_window.surface_mut();
-            !surf.is_closed() && surf.arm_sleep()
-        };
-        if should_wait {
-            let _ = silica_window.surface_mut().wait_wake(WaitMode::Forever);
+        // 4. Sleep until something signals; a new compositor gets a new window.
+        if silica_window.surface_mut().is_closed() {
+            break;
+        }
+        let wake = silica_window.surface_mut().wait();
+        if wake.compositor_restarted && silica_window.surface_mut().reconnect() {
+            info!("Servo: reconnected to the restarted compositor");
+            silica_window.request_full_present(&shell_window);
         }
     }
 

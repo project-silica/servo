@@ -10,10 +10,13 @@ This repository (`project-silica/servo`) is a clean, capability-native fork of u
   (`--disable-jit --enable-portable-baseline-interp`), `rustls`/`aws-lc-rs` + WebPKI HTTPS,
   and real `egui 0.38` browser chrome (multi-tab bar with favicons, Back/Forward/Reload,
   omnibox, zoom, status bar, JS dialogs, and persistent Bookmarks/Favorites bar).
-- **Native Silica Compositor (`ports/servoshell/silica/`)**: Renders directly into a
-  client-lent BGRA8888 `Frame` via `silica.ui.Compositor` + `silica.ui.Surface`, waking
-  strictly on a unified kernel `Notification` (compositor input events + Servo
-  `EventLoopWaker`) with zero idle wakeups.
+- **Native Silica Compositor (`ports/servoshell/silica/`)**: The window is the SDK's
+  `silica_sdk::NativeSurface` (`../system/sdk`, feature `native`, over `../system/native`),
+  the same `silica.ui.Surface` client every native app uses: two client-lent BGRA8888
+  buffers drawn alternately (no tearing), configure-driven resizing (pages cannot resize
+  the window), and reconnection when `sessiond` restarts the compositor. The loop sleeps
+  on the program's one notification (`slots::EVENTS`: compositor events, compositor
+  restart, and Servo's `EventLoopWaker`) with zero idle wakeups.
 - **Stage 3.2 Process Isolation**:
   - `bin/media-decoder` (from `project-silica/media`): spawned out of Servo's Untyped
     budget with **zero** filesystem, network, UI, or audio capabilities; decodes AV1

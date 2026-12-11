@@ -65,6 +65,14 @@ impl SilicaWindow {
         self.needs_present.replace(false)
     }
 
+    /// Draw everything again (a new surface after a compositor restart has
+    /// nothing on it).
+    pub fn request_full_present(&self, window: &Rc<ServoShellWindow>) {
+        window.set_needs_update();
+        window.set_needs_repaint();
+        self.needs_present.set(true);
+    }
+
     pub fn handle_ui_event(
         &self,
         state: &Rc<RunningAppState>,
@@ -72,19 +80,10 @@ impl SilicaWindow {
         ev: UiEvent,
     ) {
         match ev {
-            UiEvent::Configure {
-                width,
-                height,
-                flags,
-            } => {
-                let focused = (flags & 1) != 0;
+            UiEvent::Configure { flags, .. } => {
+                // The SDK already attached buffers of the configured size and
+                // noted focus, theme and tile; the next present lays out for them.
                 let dark = (flags & 2) != 0;
-                {
-                    let mut surf = self.surface.borrow_mut();
-                    surf.resize(width, height);
-                    surf.set_focused(focused);
-                    surf.set_dark_theme(dark);
-                }
                 self.gui.borrow_mut().set_dark_theme(dark);
                 let theme = if dark { Theme::Dark } else { Theme::Light };
                 for (_, wv) in window.webviews() {
@@ -95,7 +94,6 @@ impl SilicaWindow {
                 self.needs_present.set(true);
             },
             UiEvent::Theme { dark } => {
-                self.surface.borrow_mut().set_dark_theme(dark);
                 self.gui.borrow_mut().set_dark_theme(dark);
                 let theme = if dark { Theme::Dark } else { Theme::Light };
                 for (_, wv) in window.webviews() {
@@ -105,7 +103,6 @@ impl SilicaWindow {
                 self.needs_present.set(true);
             },
             UiEvent::Focus { focused } => {
-                self.surface.borrow_mut().set_focused(focused);
                 if let Some(wv) = window.active_webview() {
                     wv.set_focused(focused);
                 }
@@ -398,26 +395,25 @@ impl SilicaWindow {
         {
             let mut surf = self.surface.borrow_mut();
             let dark = surf.dark_theme();
-            let bg = if dark {
-                [0x20, 0x1E, 0x1C, 0xFF]
-            } else {
-                [0xF8, 0xF8, 0xFA, 0xFF]
+            let bg: u32 = if dark { 0xFF1C1E20 } else { 0xFFFAF8F8 };
+            let Some(frame) = surf.frame_mut() else {
+                // No compositor (it exited; its restart reconnects and presents again).
+                return;
             };
-            let pixels = surf.pixels_mut();
-            for px in pixels.chunks_exact_mut(4) {
-                px.copy_from_slice(&bg);
+            if (frame.width, frame.height) != (w, h) {
+                // A configure resized the buffers since layout: lay out again.
+                self.needs_present.set(true);
+                return;
             }
-            let pixels_u32 = unsafe {
-                core::slice::from_raw_parts_mut(pixels.as_mut_ptr() as *mut u32, pixels.len() / 4)
-            };
+            frame.words.fill(bg);
             self.rendering_context.blit_to_bgra(
-                pixels_u32,
+                frame.words,
                 w as usize,
                 0,
                 toolbar_h as usize,
                 h as usize,
             );
-            self.gui.borrow().paint(pixels, w, h);
+            self.gui.borrow().paint(frame.into_bytes(), w, h);
             surf.commit_full();
         }
     }
@@ -474,12 +470,10 @@ impl PlatformWindow for SilicaWindow {
         _webview: &WebView,
         outer_size: DeviceIntSize,
     ) -> Option<DeviceIntSize> {
-        let w = outer_size.width.max(320) as u32;
-        let h = outer_size.height.max(240) as u32;
-        let mut surf = self.surface.borrow_mut();
-        surf.resize(w, h);
-        self.needs_present.set(true);
-        Some(DeviceIntSize::new(surf.width() as i32, surf.height() as i32))
+        // The window's size is the user's and the compositor's (configure), not
+        // the page's: `window.resizeTo` and friends leave it as it is.
+        let _ = outer_size;
+        None
     }
 
     fn set_cursor(&self, cursor: Cursor) {
