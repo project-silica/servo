@@ -346,21 +346,11 @@ impl SilicaGui {
             let ctx = ui.ctx().clone();
             load_pending_favicons(&ctx, window, &mut self.favicon_textures);
 
-            // 1. Tab Strip: translucent over Silica optical glass backdrop with tile-aware
-            //    corners (rounded when floating, square when tiled/maximized).
-            let glass_tint = if self.dark_theme {
-                Color32::from_rgba_unmultiplied(0x1E, 0x20, 0x24, 0xCC)
-            } else {
-                Color32::from_rgba_unmultiplied(0xF6, 0xF4, 0xF4, 0xD4)
-            };
-            let top_corners = if self.window_tile == Tile::Floating {
-                egui::CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }
-            } else {
-                egui::CornerRadius::ZERO
-            };
+            // 1. Tab Strip: left transparent where no tab or control is drawn, so
+            //    the compositor's optical glass (its `set_glass_regions` blur and the
+            //    theme's glass tint, rounded with the window) is the strip's material.
             let tabs_frame = egui::Frame::default()
-                .fill(glass_tint)
-                .corner_radius(top_corners)
+                .fill(Color32::TRANSPARENT)
                 .inner_margin(egui::Margin::symmetric(6, 4));
             let window_tile = self.window_tile;
             let mut window_control = None;
@@ -792,12 +782,8 @@ fn window_control_button(ui: &mut egui::Ui, control: HeaderControl, tile: Tile) 
         let visuals = ui.visuals();
         let hovered = response.hovered();
         let close = control == HeaderControl::Close;
-        let bg = match (hovered, close) {
-            (true, true) => Color32::from_rgb(0xD9, 0x3F, 0x3F),
-            (true, false) => visuals.widgets.hovered.weak_bg_fill,
-            (false, _) => visuals.extreme_bg_color,
-        };
         if hovered {
+            let bg = if close { Color32::from_rgb(0xD9, 0x3F, 0x3F) } else { visuals.widgets.hovered.weak_bg_fill };
             ui.painter().rect_filled(rect, 4.0, bg);
         }
         let color = if hovered && close {
@@ -822,10 +808,19 @@ fn window_control_button(ui: &mut egui::Ui, control: HeaderControl, tile: Tile) 
                 );
             },
             HeaderControl::Expand if tile == Tile::Maximized => {
+                // Two offset squares, lines only (nothing opaque on the glass).
                 let back = square.translate(Vec2::new(1.5, -1.5)).shrink(1.0);
                 let front = square.translate(Vec2::new(-1.0, 1.0)).shrink(1.0);
-                painter.rect_stroke(back, 1.0, stroke, egui::StrokeKind::Inside);
-                painter.rect_filled(front, 1.0, bg);
+                painter.add(egui::Shape::line(
+                    vec![
+                        egui::pos2(back.left(), front.top()),
+                        back.left_top(),
+                        back.right_top(),
+                        back.right_bottom(),
+                        egui::pos2(front.right(), back.bottom()),
+                    ],
+                    stroke,
+                ));
                 painter.rect_stroke(front, 1.0, stroke, egui::StrokeKind::Inside);
             },
             HeaderControl::Expand => {

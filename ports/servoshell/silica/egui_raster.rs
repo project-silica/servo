@@ -250,6 +250,42 @@ fn detect_solid_rect(
     ))
 }
 
+/// Composite a premultiplied `[r, g, b, a]` source over one straight-alpha
+/// BGRA8888 destination pixel, keeping the result straight alpha: the form
+/// `silica.ui.Surface` buffers hold, so the compositor's glass shows through
+/// what is translucent. Over an opaque destination this is the plain
+/// premultiplied `over`.
+#[inline]
+fn over_straight(d: &mut [u8], src: [u8; 4]) {
+    let [sr, sg, sb, sa] = src;
+    let (sa32, da) = (sa as u32, d[3] as u32);
+    if sa == 0 {
+        return;
+    }
+    if sa == 255 || da == 0 {
+        // Nothing beneath to keep: un-premultiply the source.
+        let un = |c: u8| ((c as u32 * 255 + sa32 / 2) / sa32).min(255) as u8;
+        d.copy_from_slice(&[un(sb), un(sg), un(sr), sa]);
+        return;
+    }
+    let inv = 255 - sa32;
+    if da == 255 {
+        d[0] = (sb as u32 + (d[0] as u32 * inv + 127) / 255).min(255) as u8;
+        d[1] = (sg as u32 + (d[1] as u32 * inv + 127) / 255).min(255) as u8;
+        d[2] = (sr as u32 + (d[2] as u32 * inv + 127) / 255).min(255) as u8;
+        return;
+    }
+    // Both translucent: premultiply the destination, `over`, un-premultiply.
+    let out_a = sa32 + (da * inv + 127) / 255;
+    let ch = |s: u8, dc: u8| {
+        let dpm = (dc as u32 * da + 127) / 255;
+        let opm = s as u32 + (dpm * inv + 127) / 255;
+        ((opm * 255 + out_a / 2) / out_a).min(255) as u8
+    };
+    let (b, g, r) = (ch(sb, d[0]), ch(sg, d[1]), ch(sr, d[2]));
+    d.copy_from_slice(&[b, g, r, out_a.min(255) as u8]);
+}
+
 fn fill_rect_premul(
     dst_bgra: &mut [u8],
     fb_w: usize,
@@ -282,16 +318,12 @@ fn fill_rect_premul(
             }
         }
     } else {
-        let inv_a = 255u32 - sa as u32;
         for y in sy..ey {
             let row_off = (y as usize * fb_w + sx as usize) * 4;
             let count = (ex - sx) as usize;
             let row = &mut dst_bgra[row_off..row_off + count * 4];
             for chunk in row.chunks_exact_mut(4) {
-                chunk[0] = (sb as u32 + ((chunk[0] as u32 * inv_a + 127) / 255)).min(255) as u8;
-                chunk[1] = (sg as u32 + ((chunk[1] as u32 * inv_a + 127) / 255)).min(255) as u8;
-                chunk[2] = (sr as u32 + ((chunk[2] as u32 * inv_a + 127) / 255)).min(255) as u8;
-                chunk[3] = 255;
+                over_straight(chunk, src);
             }
         }
     }
@@ -389,18 +421,7 @@ fn rasterize_triangle(
                 continue;
             }
             let off = (row_base + px as usize) * 4;
-            if sa == 255 {
-                dst_bgra[off] = src[2];
-                dst_bgra[off + 1] = src[1];
-                dst_bgra[off + 2] = src[0];
-                dst_bgra[off + 3] = 255;
-            } else {
-                let inv_a = 255u32 - sa as u32;
-                dst_bgra[off] = (src[2] as u32 + ((dst_bgra[off] as u32 * inv_a + 127) / 255)).min(255) as u8;
-                dst_bgra[off + 1] = (src[1] as u32 + ((dst_bgra[off + 1] as u32 * inv_a + 127) / 255)).min(255) as u8;
-                dst_bgra[off + 2] = (src[0] as u32 + ((dst_bgra[off + 2] as u32 * inv_a + 127) / 255)).min(255) as u8;
-                dst_bgra[off + 3] = 255;
-            }
+            over_straight(&mut dst_bgra[off..off + 4], src);
         }
     }
 }

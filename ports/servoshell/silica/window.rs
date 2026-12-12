@@ -665,8 +665,14 @@ impl SilicaWindow {
                 return;
             }
 
+            // The tab strip starts fully transparent (the compositor's glass shows
+            // through it); the rest of the chrome band starts opaque.
             let header_words = (toolbar_h as usize).saturating_mul(w as usize).min(frame.words.len());
-            frame.words[..header_words].fill(bg);
+            let glass_words = (self.gui.borrow().tab_strip_height_px().min(toolbar_h) as usize)
+                .saturating_mul(w as usize)
+                .min(header_words);
+            frame.words[..glass_words].fill(0);
+            frame.words[glass_words..header_words].fill(bg);
 
             if header_words < frame.words.len() && vp_h > 0 {
                 let web_slice = &mut frame.words[header_words..];
