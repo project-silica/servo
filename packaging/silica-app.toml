@@ -2,7 +2,7 @@ id = "servo"
 name = "Servo"
 version = "0.9.0"
 bin = "bin/servo"
-memory_bits = 29
+memory_bits = 30
 caps = [
     "ui",
     "audio:play",

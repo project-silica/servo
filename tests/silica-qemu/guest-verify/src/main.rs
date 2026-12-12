@@ -231,7 +231,7 @@ fn run_verify() -> Result<(), String> {
 
     // Capture baseline desktop framebuffer (before Servo commits its first frame) so we can
     // truthfully detect when Servo's real window surface appears on screen.
-    let cap_mem = OwnedMem::new(22).ok_or("alloc 4 MiB capture frame")?;
+    let cap_mem = OwnedMem::new(23).ok_or("alloc 8 MiB capture frame (a 1920x1080 frame)")?;
     let sample_center_hash = |comp: &mut compositor::Client<NativeChannel, CapHandle>,
                               cap_mem: &OwnedMem|
      -> Result<(u64, usize, usize, usize), String> {
