@@ -9,6 +9,7 @@ silica-idl-rt = { path = "../../../../idl/rt" }
 silica-native = { path = "../../../../system/native" }
 silica-pkg = { path = "../../../../system/storage/pkg" }
 silica-protocols = { path = "../../../../system/protocols" }
+silica-ui = { path = "../../../../system/desktop/ui", features = ["std"] }
 
 [patch.crates-io]
 libc = { path = "../../../../mlibc/crates/libc" }

@@ -20,6 +20,8 @@ use silica_protocols::pkg::store;
 use silica_protocols::session::manager;
 use silica_protocols::ui::a11y::{self, Action as A11yAction};
 use silica_protocols::ui::compositor;
+use silica_ui::gamma::blend_pixel_linear;
+use silica_ui::tokens::{ThemeKind, theme};
 
 const HOST_ADDR: &str = "10.0.2.2:18080";
 const CHUNK_BITS: u8 = 20; // 1 MiB transfer frame
@@ -375,53 +377,71 @@ fn run_verify() -> Result<(), String> {
     // and drives Maximize + Close through `request_action`.
     let a11y_rep = comp.open_a11y().map_err(|e| format!("comp.open_a11y: {e:?}"))?;
     let mut a11y_client = a11y::Client::<NativeChannel, CapHandle>::from(NativeChannel::owned(a11y_rep.a11y));
-    let mut all_nodes: Vec<(u32, String)> = Vec::new();
-    let mut start = 0u32;
-    loop {
-        let page = a11y_client
-            .snapshot(start)
-            .map_err(|e| format!("a11y.snapshot({start}): {e:?}"))?;
-        let count = page.nodes.len() as u32;
-        for n in page.nodes.iter() {
-            all_nodes.push((n.id, n.name.to_owned()));
-        }
-        start = start.saturating_add(count);
-        if count == 0 || start >= page.total {
-            break;
-        }
-    }
-    let find_servo_ctrl = |needle: &str| -> Option<u32> {
-        all_nodes
-            .iter()
-            .find(|(id, name)| (*id >> 16) != 0 && name == needle)
-            .map(|(id, _)| *id)
-    };
-    let min_id = find_servo_ctrl("Minimize");
-    let split_id = find_servo_ctrl("Tile Left / Right");
-    let max_id = find_servo_ctrl("Maximize").or_else(|| find_servo_ctrl("Restore"));
-    let close_id = find_servo_ctrl("Close Window");
+    let nodes = a11y_nodes(&mut a11y_client)?;
+    let min_id = servo_control(&nodes, "Minimize").map(|n| n.id);
+    let split_id = servo_control(&nodes, "Tile Left / Right").map(|n| n.id);
+    let max_id = servo_control(&nodes, "Maximize").or_else(|| servo_control(&nodes, "Restore")).map(|n| n.id);
+    let close_id = servo_control(&nodes, "Close Window").map(|n| n.id);
     println!(
         "servoverify: root a11y tree has {} nodes (Servo controls: min={min_id:?} split={split_id:?} max={max_id:?} close={close_id:?})",
-        all_nodes.len()
+        nodes.len()
     );
-    if min_id.is_none() || split_id.is_none() || max_id.is_none() || close_id.is_none() {
+    let (Some(max_id), Some(close_id)) = (max_id, close_id) else {
         return Err(format!(
             "missing Servo window controls in silica.ui.A11y tree: min={min_id:?} split={split_id:?} max={max_id:?} close={close_id:?}"
         ));
+    };
+    if min_id.is_none() || split_id.is_none() {
+        return Err(format!("missing Servo window controls: min={min_id:?} split={split_id:?}"));
     }
 
-    // Exercise Expand/Maximize via A11y -> Surface::activate(Expand).
-    if let Some(id) = max_id {
-        a11y_client
-            .perform(id, A11yAction::Activate)
-            .map_err(|e| format!("a11y.perform(Maximize): {e:?}"))?;
-        thread::sleep(Duration::from_millis(500));
-    }
-
-    // Exercise clean window close via A11y -> Surface::activate(Close) -> request_action(close=true).
-    let close_node = close_id.unwrap();
+    // Maximize via A11y -> Surface::activate(Expand). It has taken effect when
+    // the window spans the display and Servo, configured maximized, draws its
+    // control as Restore.
     a11y_client
-        .perform(close_node, A11yAction::Activate)
+        .perform(max_id, A11yAction::Activate)
+        .map_err(|e| format!("a11y.perform(Maximize): {e:?}"))?;
+    let mut maximized = None;
+    let mut last_seen = String::new();
+    for _ in 0..40 {
+        thread::sleep(Duration::from_millis(250));
+        let nodes = a11y_nodes(&mut a11y_client)?;
+        // The compositor's node for the window (Servo's own subtree root is a Window too).
+        let window = nodes.iter().find(|n| n.role == a11y::Role::Window && (n.id >> 16) == 0 && n.name.ends_with("Servo"));
+        last_seen = format!(
+            "servo window={:?} restore={} windows={:?}",
+            window.map(|n| (n.name.as_str(), n.x, n.y, n.width, n.height)),
+            servo_control(&nodes, "Restore").is_some(),
+            nodes
+                .iter()
+                .filter(|n| n.role == a11y::Role::Window)
+                .map(|n| (n.name.as_str(), n.width, n.height))
+                .collect::<Vec<_>>()
+        );
+        if let (Some(win), Some(min)) = (window, servo_control(&nodes, "Minimize"))
+            && servo_control(&nodes, "Restore").is_some()
+            && win.width as usize == w
+        {
+            maximized = Some((win.clone(), min.clone()));
+            break;
+        }
+    }
+    let Some((win, min)) = maximized else {
+        return Err(format!("Servo did not become maximized (display {w}x{h}) after a11y Maximize; last seen: {last_seen}"));
+    };
+    println!("servoverify: maximized via request_action: window {}x{} at ({}, {})", win.width, win.height, win.x, win.y);
+
+    // The tab strip's empty stretch left of the window controls is the
+    // compositor's optical glass: Servo leaves it transparent, so what shows
+    // there is the theme's glass tint over the blurred desktop behind.
+    let strip_y = (min.y + min.height as i32 / 2).max(0) as usize;
+    let strip_xs: Vec<usize> = (1..=6).map(|i| (min.x - 24 * i).max(0) as usize).collect();
+    let (glass_frame, _, _, cap_stride) = capture(&mut comp, &cap_mem)?;
+    let glass: Vec<u32> = strip_xs.iter().map(|&x| glass_frame[strip_y * cap_stride + x]).collect();
+
+    // Close via A11y -> Surface::activate(Close) -> request_action(close=true).
+    a11y_client
+        .perform(close_id, A11yAction::Activate)
         .map_err(|e| format!("a11y.perform(Close Window): {e:?}"))?;
     let mut closed = false;
     for _ in 0..20 {
@@ -438,5 +458,108 @@ fn run_verify() -> Result<(), String> {
     }
     println!("servoverify: Servo closed cleanly via A11y Close Window -> request_action!");
 
+    // With the window gone the same points show the bare desktop: the glass
+    // must be its tint over (a blur of) exactly that.
+    let (desk, _, _, _) = capture(&mut comp, &cap_mem)?;
+    let shown_theme = comp.displays().map_err(|e| format!("compositor.displays: {e:?}"))?.theme;
+    let kind = match shown_theme {
+        compositor::Theme::DarkPrism => ThemeKind::DarkPrism,
+        _ => ThemeKind::DaylightQuartz,
+    };
+    let tint = theme(kind).glass_fill;
+    for (&x, &seen) in strip_xs.iter().zip(&glass) {
+        let behind = box_mean(&desk, cap_stride, h, x, strip_y, 16);
+        let want = blend_pixel_linear(behind, tint, 255);
+        let off = channel_distance(seen, want);
+        println!("servoverify: tab strip glass at ({x}, {strip_y}): seen={seen:#010x} want={want:#010x} (behind {behind:#010x}) off={off}");
+        // Dither and blur leave a couple of levels; an opaque strip is far more.
+        if off > 6 {
+            return Err(format!(
+                "Servo's tab strip at ({x}, {strip_y}) is not the compositor's glass: {seen:#010x}, glass over the desktop is {want:#010x}"
+            ));
+        }
+    }
+    println!("servoverify: Servo's tab strip shows the compositor's optical glass");
+
     Ok(())
+}
+
+/// One node of the root desktop accessibility tree.
+#[derive(Clone, Debug)]
+struct A11yNodeInfo {
+    id: u32,
+    role: a11y::Role,
+    name: String,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+
+/// Every node of the root accessibility tree, page by page.
+fn a11y_nodes(client: &mut a11y::Client<NativeChannel, CapHandle>) -> Result<Vec<A11yNodeInfo>, String> {
+    let mut nodes = Vec::new();
+    let mut start = 0u32;
+    loop {
+        let page = client.snapshot(start).map_err(|e| format!("a11y.snapshot({start}): {e:?}"))?;
+        let count = page.nodes.len() as u32;
+        for n in page.nodes.iter() {
+            nodes.push(A11yNodeInfo {
+                id: n.id,
+                role: n.role,
+                name: n.name.to_owned(),
+                x: n.x,
+                y: n.y,
+                width: n.width,
+                height: n.height,
+            });
+        }
+        start = start.saturating_add(count);
+        if count == 0 || start >= page.total {
+            return Ok(nodes);
+        }
+    }
+}
+
+/// A node Servo published (its subtree's ids carry the surface in bits 16 up).
+fn servo_control<'a>(nodes: &'a [A11yNodeInfo], name: &str) -> Option<&'a A11yNodeInfo> {
+    nodes.iter().find(|n| (n.id >> 16) != 0 && n.name == name)
+}
+
+/// The composited primary output as BGRA8888 words: `(pixels, width, height, stride)`.
+fn capture(
+    comp: &mut compositor::Client<NativeChannel, CapHandle>,
+    mem: &OwnedMem,
+) -> Result<(Vec<u32>, usize, usize, usize), String> {
+    let cap = mem.derive_frame(true).ok_or("derive capture frame")?;
+    let rep = comp.capture_frame(0, cap).map_err(|e| format!("compositor.capture_frame: {e:?}"))?;
+    let (w, h, stride) = (rep.width as usize, rep.height as usize, rep.stride as usize);
+    let len = (stride * h * 4).min(mem.len());
+    // SAFETY: `mem` is this program's own live mapping of at least `mem.len()`
+    // bytes, and the compositor finished writing it before `capture_frame`
+    // returned; the bytes are copied out before anything writes it again.
+    let raw = unsafe { core::slice::from_raw_parts(mem.as_ptr(), len) };
+    let px = raw.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
+    Ok((px, w, h, stride))
+}
+
+/// Mean colour of the `(2r+1)^2` box around `(x, y)`: what a blur leaves of it.
+fn box_mean(px: &[u32], stride: usize, height: usize, x: usize, y: usize, r: usize) -> u32 {
+    let (mut sum, mut n) = ([0u64; 4], 0u64);
+    for yy in y.saturating_sub(r)..(y + r + 1).min(height) {
+        for xx in x.saturating_sub(r)..(x + r + 1).min(stride) {
+            let p = px[yy * stride + xx];
+            for (c, s) in sum.iter_mut().enumerate() {
+                *s += u64::from((p >> (8 * c)) & 0xFF);
+            }
+            n += 1;
+        }
+    }
+    let n = n.max(1);
+    (0..4).fold(0u32, |acc, c| acc | (((sum[c] / n) as u32) << (8 * c)))
+}
+
+/// Largest per-channel (B, G, R) difference between two BGRA pixels.
+fn channel_distance(a: u32, b: u32) -> u32 {
+    (0..3).map(|c| ((a >> (8 * c)) & 0xFF).abs_diff((b >> (8 * c)) & 0xFF)).max().unwrap_or(0)
 }
