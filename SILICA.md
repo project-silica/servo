@@ -70,3 +70,20 @@ RUSTC_WRAPPER="" cargo +silica-x86_64 build --release \
 The resulting `target/bundles/silica-browser.pkg` bundle is verified by `silica-sdk verify`
 and installs into `pkgstore` via the standard `silica.pkg.Store` interface, after which
 `sessiond` discovers **Servo** dynamically in the Dock and Command Prism.
+
+## Trying it
+
+```sh
+# From the workshop root, after step 4:
+./tools/boot.sh --desktop --gui            # 1920x1080; --resolution 2560x1440 for another mode
+```
+
+The desktop machine is kept in `target/desktop-vm` across boots. Every boot installs
+each signed bundle under `target/bundles` that its package store lacks, through the
+machine's remote management service (`silica-remote install`, as its owner), and
+sends only the files the store does not hold. Choose a passphrase at the first
+boot, then open **Servo** from the Dock or Command Prism (Alt+Space, `servo`).
+Delete `target/desktop-vm` to start over with a new machine.
+
+To install onto another Silica machine you own (its `remote.owners` line naming
+`packages`): `silica-remote -i <owner key> -m <machine key> <host> install target/bundles/silica-browser.pkg`.
