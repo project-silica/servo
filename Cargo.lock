@@ -9292,15 +9292,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "servo-net-sandbox"
-version = "0.9.0"
-dependencies = [
- "silica-idl-rt",
- "silica-native",
- "silica-protocols",
-]
-
-[[package]]
 name = "servo-net-traits"
 version = "0.9.0"
 dependencies = [

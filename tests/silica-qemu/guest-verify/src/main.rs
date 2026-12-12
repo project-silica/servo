@@ -373,18 +373,26 @@ fn run_verify() -> Result<(), String> {
         ));
     }
 
-    // Verify Servo's AccessKit -> silica.ui.A11y tree publishes all 4 window controls
-    // and drives Maximize + Close through `request_action`.
+    // Verify Servo's grafted Silica header + AccessKit -> silica.ui.A11y tree publishes
+    // all 4 canonical Silica window controls, upstream ServoShell's New tab (+) and
+    // New window (⊞) buttons below the 36 px header, real mouse-click tab creation,
+    // Maximize, optical glass, and clean Close.
     let a11y_rep = comp.open_a11y().map_err(|e| format!("comp.open_a11y: {e:?}"))?;
     let mut a11y_client = a11y::Client::<NativeChannel, CapHandle>::from(NativeChannel::owned(a11y_rep.a11y));
     let nodes = a11y_nodes(&mut a11y_client)?;
-    let min_id = servo_control(&nodes, "Minimize").map(|n| n.id);
-    let split_id = servo_control(&nodes, "Tile Left / Right").map(|n| n.id);
-    let max_id = servo_control(&nodes, "Maximize").or_else(|| servo_control(&nodes, "Restore")).map(|n| n.id);
+    let min_id = servo_control(&nodes, "Minimize Window").map(|n| n.id);
+    let split_id = servo_control(&nodes, "Tile Window").map(|n| n.id);
+    let max_id = servo_control(&nodes, "Expand Window")
+        .or_else(|| servo_control(&nodes, "Restore Window"))
+        .map(|n| n.id);
     let close_id = servo_control(&nodes, "Close Window").map(|n| n.id);
+    let new_tab_node = servo_control(&nodes, "New tab").cloned();
+    let new_win_node = servo_control(&nodes, "New window").cloned();
     println!(
-        "servoverify: root a11y tree has {} nodes (Servo controls: min={min_id:?} split={split_id:?} max={max_id:?} close={close_id:?})",
-        nodes.len()
+        "servoverify: root a11y tree has {} nodes (controls: min={min_id:?} split={split_id:?} max={max_id:?} close={close_id:?}, new_tab={:?}, new_win={:?})",
+        nodes.len(),
+        new_tab_node.as_ref().map(|n| (n.x, n.y, n.width, n.height)),
+        new_win_node.as_ref().map(|n| (n.x, n.y, n.width, n.height)),
     );
     let (Some(max_id), Some(close_id)) = (max_id, close_id) else {
         return Err(format!(
@@ -394,13 +402,53 @@ fn run_verify() -> Result<(), String> {
     if min_id.is_none() || split_id.is_none() {
         return Err(format!("missing Servo window controls: min={min_id:?} split={split_id:?}"));
     }
+    let Some(new_tab_btn) = new_tab_node else {
+        return Err("missing upstream ServoShell 'New tab' button in silica.ui.A11y tree".into());
+    };
+    if new_win_node.is_none() {
+        return Err("missing upstream ServoShell 'New window' button in silica.ui.A11y tree".into());
+    }
+
+    // Real mouse click through the compositor onto Servo's '+' New tab button must open a 2nd tab
+    // (regression check: previously the tab strip collided with the compositor's 36 px drag header).
+    let tabs_before = nodes
+        .iter()
+        .filter(|n| (n.id >> 16) != 0 && n.name == "Close")
+        .count();
+    let click_x = new_tab_btn.x + (new_tab_btn.width as i32 / 2);
+    let click_y = new_tab_btn.y + (new_tab_btn.height as i32 / 2);
+    let _ = comp.inject_input(2, 0, click_x, click_y);
+    thread::sleep(Duration::from_millis(80));
+    let _ = comp.inject_input(3, 1, 1, 0); // BTN_LEFT press
+    thread::sleep(Duration::from_millis(80));
+    let _ = comp.inject_input(3, 1, 0, 0); // BTN_LEFT release
+    let mut tabs_after = tabs_before;
+    for _ in 0..20 {
+        thread::sleep(Duration::from_millis(200));
+        let updated = a11y_nodes(&mut a11y_client)?;
+        tabs_after = updated
+            .iter()
+            .filter(|n| (n.id >> 16) != 0 && n.name == "Close")
+            .count();
+        if tabs_after > tabs_before {
+            break;
+        }
+    }
+    println!(
+        "servoverify: real mouse click on '+' New tab at ({click_x}, {click_y}): tabs {tabs_before} -> {tabs_after}"
+    );
+    if tabs_after <= tabs_before {
+        return Err(format!(
+            "clicking '+' New tab at ({click_x}, {click_y}) did not open a new tab (tabs stayed at {tabs_before})"
+        ));
+    }
 
     // Maximize via A11y -> Surface::activate(Expand). It has taken effect when
     // the window spans the display and Servo, configured maximized, draws its
-    // control as Restore.
+    // control as Restore Window.
     a11y_client
         .perform(max_id, A11yAction::Activate)
-        .map_err(|e| format!("a11y.perform(Maximize): {e:?}"))?;
+        .map_err(|e| format!("a11y.perform(Expand Window): {e:?}"))?;
     let mut maximized = None;
     let mut last_seen = String::new();
     for _ in 0..40 {
@@ -411,15 +459,15 @@ fn run_verify() -> Result<(), String> {
         last_seen = format!(
             "servo window={:?} restore={} windows={:?}",
             window.map(|n| (n.name.as_str(), n.x, n.y, n.width, n.height)),
-            servo_control(&nodes, "Restore").is_some(),
+            servo_control(&nodes, "Restore Window").is_some(),
             nodes
                 .iter()
                 .filter(|n| n.role == a11y::Role::Window)
                 .map(|n| (n.name.as_str(), n.width, n.height))
                 .collect::<Vec<_>>()
         );
-        if let (Some(win), Some(min)) = (window, servo_control(&nodes, "Minimize"))
-            && servo_control(&nodes, "Restore").is_some()
+        if let (Some(win), Some(min)) = (window, servo_control(&nodes, "Minimize Window"))
+            && servo_control(&nodes, "Restore Window").is_some()
             && win.width as usize == w
         {
             maximized = Some((win.clone(), min.clone()));
@@ -431,9 +479,9 @@ fn run_verify() -> Result<(), String> {
     };
     println!("servoverify: maximized via request_action: window {}x{} at ({}, {})", win.width, win.height, win.x, win.y);
 
-    // The tab strip's empty stretch left of the window controls is the
-    // compositor's optical glass: Servo leaves it transparent, so what shows
-    // there is the theme's glass tint over the blurred desktop behind.
+    // The 36 px Silica window header's empty stretch left of the window controls is the
+    // compositor's optical glass: Servo leaves it transparent for `draw_window_header_v2`,
+    // so what shows there is the theme's glass tint over the blurred desktop behind.
     let strip_y = (min.y + min.height as i32 / 2).max(0) as usize;
     let strip_xs: Vec<usize> = (1..=6).map(|i| (min.x - 24 * i).max(0) as usize).collect();
     let (glass_frame, _, _, cap_stride) = capture(&mut comp, &cap_mem)?;

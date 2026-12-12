@@ -246,12 +246,17 @@ impl SilicaSurface {
     }
 
     /// Sleep until the compositor, `sessiond`, `frame_done`, or Servo signals.
-    pub fn wait(&self) -> Wake {
+    pub fn wait_events() -> Wake {
         let bits = wait_notification(slots::EVENTS, WaitMode::Forever).unwrap_or(0);
         Wake {
             compositor_restarted: bits & SIG_COMPOSITOR_RESTART != 0,
             frame_done: bits & SIG_FRAME_DONE != 0,
         }
+    }
+
+    /// Sleep until the compositor, `sessiond`, `frame_done`, or Servo signals.
+    pub fn wait(&self) -> Wake {
+        Self::wait_events()
     }
 
     /// The frame being drawn (the one the compositor is not showing).

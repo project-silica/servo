@@ -118,12 +118,14 @@ impl EguiSoftwareRasterizer {
         }
     }
 
-    /// Rasterize all tessellated `egui` primitives onto `dst_bgra` (`width x height`, BGRA8888).
+    /// Rasterize all tessellated `egui` primitives onto `dst_bgra` (`width x height`, BGRA8888),
+    /// shifted down by `y_offset_px` physical pixels (below Silica's window titlebar).
     pub fn paint(
         &self,
         dst_bgra: &mut [u8],
         fb_width: u32,
         fb_height: u32,
+        y_offset_px: i32,
         pixels_per_point: f32,
         primitives: &[ClippedPrimitive],
     ) {
@@ -132,6 +134,7 @@ impl EguiSoftwareRasterizer {
         if fb_w == 0 || fb_h == 0 || dst_bgra.len() < fb_w * fb_h * 4 {
             return;
         }
+        let min_y_bound = y_offset_px.clamp(0, fb_h as i32);
 
         for prim in primitives {
             let Primitive::Mesh(mesh) = &prim.primitive else {
@@ -141,9 +144,9 @@ impl EguiSoftwareRasterizer {
                 continue;
             }
             let clip_min_x = ((prim.clip_rect.min.x * pixels_per_point).floor() as i32).clamp(0, fb_w as i32);
-            let clip_min_y = ((prim.clip_rect.min.y * pixels_per_point).floor() as i32).clamp(0, fb_h as i32);
+            let clip_min_y = ((prim.clip_rect.min.y * pixels_per_point).floor() as i32 + y_offset_px).clamp(min_y_bound, fb_h as i32);
             let clip_max_x = ((prim.clip_rect.max.x * pixels_per_point).ceil() as i32).clamp(0, fb_w as i32);
-            let clip_max_y = ((prim.clip_rect.max.y * pixels_per_point).ceil() as i32).clamp(0, fb_h as i32);
+            let clip_max_y = ((prim.clip_rect.max.y * pixels_per_point).ceil() as i32 + y_offset_px).clamp(min_y_bound, fb_h as i32);
             if clip_min_x >= clip_max_x || clip_min_y >= clip_max_y {
                 continue;
             }
@@ -152,6 +155,7 @@ impl EguiSoftwareRasterizer {
             self.rasterize_mesh(
                 dst_bgra,
                 fb_w,
+                y_offset_px as f32,
                 pixels_per_point,
                 mesh,
                 tex,
@@ -160,10 +164,12 @@ impl EguiSoftwareRasterizer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn rasterize_mesh(
         &self,
         dst_bgra: &mut [u8],
         fb_w: usize,
+        y_off: f32,
         ppp: f32,
         mesh: &Mesh,
         tex: Option<&Texture>,
@@ -189,7 +195,7 @@ impl EguiSoftwareRasterizer {
                 let (j0, j1, j2) = (indices[i] as usize, indices[i + 1] as usize, indices[i + 2] as usize);
                 if j0 < verts.len() && j1 < verts.len() && j2 < verts.len() {
                     if let Some((x0, y0, x1, y1, color)) =
-                        detect_solid_rect(&v0, &v1, &v2, &verts[j0], &verts[j1], &verts[j2], ppp)
+                        detect_solid_rect(&v0, &v1, &v2, &verts[j0], &verts[j1], &verts[j2], y_off, ppp)
                     {
                         fill_rect_premul(dst_bgra, fb_w, x0, y0, x1, y1, color, clip);
                         i += 3;
@@ -198,13 +204,14 @@ impl EguiSoftwareRasterizer {
                 }
             }
 
-            rasterize_triangle(dst_bgra, fb_w, ppp, &v0, &v1, &v2, tex, is_font_atlas, clip);
+            rasterize_triangle(dst_bgra, fb_w, y_off, ppp, &v0, &v1, &v2, tex, is_font_atlas, clip);
         }
     }
 }
 
 /// Detect a pair of triangles forming an axis-aligned solid-color rectangle using
 /// egui's white pixel UV (`uv == (0, 0)` on the managed font atlas).
+#[allow(clippy::too_many_arguments)]
 fn detect_solid_rect(
     a0: &Vertex,
     a1: &Vertex,
@@ -212,6 +219,7 @@ fn detect_solid_rect(
     b0: &Vertex,
     b1: &Vertex,
     b2: &Vertex,
+    y_off: f32,
     ppp: f32,
 ) -> Option<(i32, i32, i32, i32, [u8; 4])> {
     let c = a0.color;
@@ -243,9 +251,9 @@ fn detect_solid_rect(
     }
     Some((
         (min_x * ppp).round() as i32,
-        (min_y * ppp).round() as i32,
+        (min_y * ppp + y_off).round() as i32,
         (max_x * ppp).round() as i32,
-        (max_y * ppp).round() as i32,
+        (max_y * ppp + y_off).round() as i32,
         c.to_array(),
     ))
 }
@@ -333,6 +341,7 @@ fn fill_rect_premul(
 fn rasterize_triangle(
     dst_bgra: &mut [u8],
     fb_w: usize,
+    y_off: f32,
     ppp: f32,
     v0: &Vertex,
     v1: &Vertex,
@@ -342,11 +351,11 @@ fn rasterize_triangle(
     clip: [i32; 4],
 ) {
     let x0 = v0.pos.x * ppp;
-    let y0 = v0.pos.y * ppp;
+    let y0 = v0.pos.y * ppp + y_off;
     let x1 = v1.pos.x * ppp;
-    let y1 = v1.pos.y * ppp;
+    let y1 = v1.pos.y * ppp + y_off;
     let x2 = v2.pos.x * ppp;
-    let y2 = v2.pos.y * ppp;
+    let y2 = v2.pos.y * ppp + y_off;
 
     let area = edge(x0, y0, x1, y1, x2, y2);
     if area.abs() < 1e-4 {
