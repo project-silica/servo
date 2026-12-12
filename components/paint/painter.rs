@@ -267,6 +267,11 @@ impl Painter {
         };
         #[cfg(target_os = "silica")]
         {
+            // SWGL is built with the shaders of `swgl`'s own feature set, which has
+            // no DITHERING: with dithering on, the first CSS gradient asks for
+            // `ps_quad_gradient DITHERING`, finds no program, and aborts the browser
+            // (Wikipedia, maximized, 2026-12-11).
+            wr_options.enable_dithering = false;
             // Size software WebRender (SWGL) atlases for bounded Silica Untyped budgets
             // and L2/L3 cache locality (avoids multi-tens-of-MiB 2048x2048 texture arrays).
             wr_options.max_internal_texture_size = Some(2048);
