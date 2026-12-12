@@ -6,7 +6,8 @@
 # 3. Streams `silica-browser.pkg` over real Silica `netd` TCP into `pkgstore`
 #    (`begin` -> `need` -> `put` -> `commit`, verified with Ed25519 + ML-DSA-87).
 # 4. Logs into `sessiond`, launches dynamically discovered `servo`, verifies
-#    Stage 3.2 `servo-net` isolation, captures the live composited desktop frame,
+#    real mouse-click New Tab creation, canonical Silica window controls,
+#    optical glass, Maximize/Close, captures the live composited desktop frame,
 #    and verifies live Capability Shield O(1) revocation of `audio:play`.
 set -euo pipefail
 

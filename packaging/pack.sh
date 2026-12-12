@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Package real upstream Servo (servoshell + servo-net + media-decoder + fonts)
+# Package real upstream Servo (servoshell + media-decoder + fonts)
 # into a dual-signed (Ed25519 + ML-DSA-87) Silica `pkgstore` bundle.
 #
 # Usage:
@@ -12,10 +12,9 @@ OUT_DIR="${1:-$WS_ROOT/target/bundles/silica-browser.pkg}"
 SEED_FILE="${2:-}"
 
 SERVO_BIN="$SERVO_ROOT/target/x86_64-unknown-silica/release/servoshell"
-NET_BIN="$SERVO_ROOT/target/x86_64-unknown-silica/release/servo-net"
 MEDIA_BIN="$WS_ROOT/media/target/x86_64-unknown-silica/release/media-decoder"
 
-for f in "$SERVO_BIN" "$NET_BIN" "$MEDIA_BIN"; do
+for f in "$SERVO_BIN" "$MEDIA_BIN"; do
   if [ ! -f "$f" ]; then
     echo "ERROR: missing built binary: $f" >&2
     exit 1
@@ -32,7 +31,6 @@ mkdir -p "$OUT_DIR/files/bin" "$OUT_DIR/files/fonts"
 
 cp "$SERVO_ROOT/packaging/silica-app.toml" "$OUT_DIR/files/silica-app.toml"
 llvm-strip --strip-all -o "$OUT_DIR/files/bin/servo" "$SERVO_BIN"
-llvm-strip --strip-all -o "$OUT_DIR/files/bin/servo-net" "$NET_BIN"
 llvm-strip --strip-all -o "$OUT_DIR/files/bin/media-decoder" "$MEDIA_BIN"
 
 # Bundle open-source DejaVu TTF fonts for crisp UI + web typography inside `/bundle/fonts/`.

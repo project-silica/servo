@@ -2,17 +2,16 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! Accessibility bridge (`accesskit` -> `silica.ui.A11y`) for ServoShell on Silica.
+//! Accessibility bridge (`silica_ui` header + `accesskit` -> `silica.ui.A11y`) for ServoShell on Silica.
 //!
-//! Translates `egui`'s AccessKit tree (plus active WebView document metadata and
-//! any Servo AccessKit subtree updates) into `silica_sdk::A11yTree` and serves
-//! `silica.ui.A11y` (`snapshot` / `perform`) on an owned kernel `Endpoint` in a
-//! dedicated background thread.
+//! Grafts Silica's canonical 36 px window header nodes (`draw_window_header_v2`) under the
+//! window root, translates `egui`'s AccessKit tree (shifted below the header) plus active
+//! WebView document metadata and any Servo AccessKit subtree updates into `silica_sdk::A11yTree`,
+//! and serves `silica.ui.A11y` (`snapshot` / `perform`) on an owned kernel `Endpoint`.
 //!
-//! Security invariant: the four window controls (`Minimize`, `Split`, `Expand`,
-//! `Close`) are matched strictly by their AccessKit `NodeId` recorded when the
-//! chrome renders them, NEVER by accessible name string. Web content nodes
-//! cannot spoof window controls by naming an element "Close Window".
+//! Security invariant: the four window controls (`Minimize`, `Split`, `Expand`, `Close`)
+//! come solely from `draw_window_header_v2`'s grafted `WindowHeaderA11yIds`, NEVER by matching
+//! accessible name strings, so web content cannot spoof window controls.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -20,16 +19,17 @@ use std::thread;
 
 use accesskit::{Action as AkAction, ActionRequest, Node as AkNode, NodeId, Role as AkRole, TreeId, TreeUpdate};
 use servo::EventLoopWaker;
-use silica_idl_rt::{CapList, Capability};
+use silica_idl_rt::CapList;
 use silica_native::{CapHandle, ObjectType, OwnedObject};
 use silica_protocols::ui::a11y::{Action as A11yAction, Error as A11yError, Role as A11yRole};
 use silica_sdk::surface::{A11yServer, answer_a11y};
+use silica_sdk::ui::chrome::{WindowHeaderHits, graft_header_a11y};
 use silica_sdk::{A11yNode, A11yTree, HeaderControl, Rect};
 
 /// Semantic action dispatched back to Servo's main event loop from `silica.ui.A11y::perform`.
 #[derive(Clone, Debug)]
 pub enum A11yCommand {
-    /// Window control button activated (identified strictly by AccessKit NodeId).
+    /// Window control button activated (identified strictly by grafted `WindowHeaderA11yIds`).
     WindowControl(HeaderControl),
     /// Action targeting an `egui` chrome widget.
     EguiAction(ActionRequest),
@@ -60,7 +60,7 @@ impl Default for SharedState {
     }
 }
 
-/// Live `silica.ui.A11y` provider backed by `accesskit` updates from `egui` and Servo.
+/// Live `silica.ui.A11y` provider backed by Silica's window header + `egui`/Servo AccessKit updates.
 pub struct SilicaA11yBridge {
     endpoint: OwnedObject,
     shared: Arc<Mutex<SharedState>>,
@@ -69,8 +69,6 @@ pub struct SilicaA11yBridge {
     egui_focus: Option<NodeId>,
     webview_nodes: BTreeMap<NodeId, AkNode>,
     webview_root: Option<NodeId>,
-    control_ids: [(HeaderControl, NodeId); 4],
-    has_control_ids: bool,
 }
 
 impl SilicaA11yBridge {
@@ -87,7 +85,6 @@ impl SilicaA11yBridge {
                 struct BridgeServer {
                     shared: Arc<Mutex<SharedState>>,
                     waker: Box<dyn EventLoopWaker>,
-                    empty: A11yTree,
                 }
                 impl BridgeServer {
                     fn handle(
@@ -155,7 +152,6 @@ impl SilicaA11yBridge {
                         if wake_main {
                             self.waker.wake();
                         }
-                        let _ = &self.empty;
                         len
                     }
                 }
@@ -163,7 +159,6 @@ impl SilicaA11yBridge {
                 let mut srv = BridgeServer {
                     shared: bg_shared,
                     waker,
-                    empty: A11yTree::new(),
                 };
                 #[cfg(target_os = "silica")]
                 {
@@ -185,25 +180,12 @@ impl SilicaA11yBridge {
             egui_focus: None,
             webview_nodes: BTreeMap::new(),
             webview_root: None,
-            control_ids: [
-                (HeaderControl::Minimize, NodeId(0)),
-                (HeaderControl::Split, NodeId(0)),
-                (HeaderControl::Expand, NodeId(0)),
-                (HeaderControl::Close, NodeId(0)),
-            ],
-            has_control_ids: false,
         })
     }
 
     /// Endpoint slot to pass to `NativeSurface::connect(Some(slot))`.
     pub fn endpoint_slot(&self) -> u64 {
         self.endpoint.slot()
-    }
-
-    /// Record the AccessKit `NodeId`s for the four window controls rendered in the tab strip.
-    pub fn set_window_control_ids(&mut self, ids: [(HeaderControl, NodeId); 4]) {
-        self.control_ids = ids;
-        self.has_control_ids = true;
     }
 
     /// Apply an AccessKit update from Servo's active webview, if available.
@@ -216,15 +198,19 @@ impl SilicaA11yBridge {
         }
     }
 
-    /// Apply an `egui` AccessKit update and rebuild the published `silica.ui.A11y` tree.
+    /// Graft Silica's window header tree, apply any `egui` AccessKit update, and publish `silica.ui.A11y`.
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
+        header_tree: &A11yTree,
+        header_hits: &WindowHeaderHits,
         egui_update: Option<&TreeUpdate>,
         window_title: &str,
         page_title: &str,
         page_url: &str,
         win_w: u32,
         win_h: u32,
+        header_h: u32,
         toolbar_h: u32,
         scale: f32,
     ) {
@@ -243,7 +229,21 @@ impl SilicaA11yBridge {
         let root_bounds = Rect::new(0, 0, win_w, win_h);
         let root_id = tree.push(A11yNode::new(0, A11yRole::Window, window_title, "", root_bounds));
 
-        // Walk egui AccessKit nodes from root (bounded to 192 nodes so snapshot stays fast).
+        // 1. Canonical Silica 36 px frosted-glass window header & its 4 controls.
+        let mut grafted_hits = header_hits.clone();
+        graft_header_a11y(&mut tree, root_id, header_tree, &mut grafted_hits);
+        for (id, ctrl) in [
+            (grafted_hits.a11y.minimize, HeaderControl::Minimize),
+            (grafted_hits.a11y.split, HeaderControl::Split),
+            (grafted_hits.a11y.expand, HeaderControl::Expand),
+            (grafted_hits.a11y.close, HeaderControl::Close),
+        ] {
+            if id != 0 {
+                targets.insert(id, NodeTarget::WindowControl(ctrl));
+            }
+        }
+
+        // 2. Upstream ServoShell egui chrome nodes (offset below the 36 px window header).
         if let Some(ak_root) = self.egui_root {
             let mut visited = 0usize;
             self.emit_ak_subtree(
@@ -252,7 +252,7 @@ impl SilicaA11yBridge {
                 root_id,
                 scale,
                 0,
-                0,
+                header_h as i32,
                 true,
                 &mut visited,
                 &mut tree,
@@ -260,9 +260,10 @@ impl SilicaA11yBridge {
             );
         }
 
-        // WebView document node (title + URL) + any Servo webview AccessKit children.
-        let vp_h = win_h.saturating_sub(toolbar_h).max(1);
-        let doc_bounds = Rect::new(0, toolbar_h as i32, win_w, vp_h);
+        // 3. WebView document node (title + URL) + any Servo webview AccessKit children.
+        let chrome_total = header_h.saturating_add(toolbar_h);
+        let vp_h = win_h.saturating_sub(chrome_total).max(1);
+        let doc_bounds = Rect::new(0, chrome_total as i32, win_w, vp_h);
         let doc_label = if page_title.trim().is_empty() { "Web Content" } else { page_title };
         let doc_node = A11yNode::new(root_id, A11yRole::Panel, doc_label, page_url, doc_bounds)
             .with_actions(1 << 1); // ACTION_FOCUS
@@ -277,7 +278,7 @@ impl SilicaA11yBridge {
                 doc_id,
                 scale,
                 0,
-                toolbar_h as i32,
+                chrome_total as i32,
                 false,
                 &mut visited,
                 &mut tree,
@@ -315,16 +316,10 @@ impl SilicaA11yBridge {
         };
         *visited += 1;
 
-        let ctrl_match = if is_chrome && self.has_control_ids {
-            self.control_ids.iter().find(|(_, id)| *id == ak_id).map(|(c, _)| *c)
-        } else {
-            None
-        };
-
         let label = ak.label().unwrap_or("");
         let value = ak.value().unwrap_or("");
         let role = map_role(ak.role());
-        let has_content = !label.is_empty() || !value.is_empty() || ctrl_match.is_some();
+        let has_content = !label.is_empty() || !value.is_empty();
 
         let next_parent = if has_content && ak.role() != AkRole::Window {
             let bounds = ak
@@ -344,7 +339,7 @@ impl SilicaA11yBridge {
             if ak.is_disabled() {
                 state_flags |= 1 << 3; // STATE_DISABLED
             }
-            let actions = if ctrl_match.is_some() || role == A11yRole::Button || role == A11yRole::Tab {
+            let actions = if role == A11yRole::Button || role == A11yRole::Tab {
                 (1 << 0) | (1 << 1) // ACTION_ACTIVATE | ACTION_FOCUS
             } else {
                 1 << 1 // ACTION_FOCUS
@@ -353,9 +348,7 @@ impl SilicaA11yBridge {
                 .with_state(state_flags)
                 .with_actions(actions);
             let sid = tree.push(n);
-            if let Some(ctrl) = ctrl_match {
-                targets.insert(sid, NodeTarget::WindowControl(ctrl));
-            } else if is_chrome {
+            if is_chrome {
                 targets.insert(sid, NodeTarget::Egui(ak_id));
             }
             sid
