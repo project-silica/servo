@@ -84,6 +84,10 @@ pub struct Gui {
     /// Whether the location has been edited by the user without clicking Go.
     location_dirty: bool,
 
+    /// The URL that was shown when the user asked to go to the edited location. Another one means
+    /// that the navigation happened, however fast.
+    location_left: Option<String>,
+
     /// The [`LoadStatus`] of the active `WebView`.
     load_status: LoadStatus,
 
@@ -306,6 +310,7 @@ impl Gui {
             toolbar_height: Default::default(),
             location: initial_url.to_string(),
             location_dirty: false,
+            location_left: None,
             load_status: LoadStatus::Complete,
             status_text: None,
             tooltip: None,
@@ -464,6 +469,7 @@ impl Gui {
             toolbar_height,
             location,
             location_dirty,
+            location_left,
             location_focus_requested,
             favicon_textures,
             ..
@@ -573,6 +579,7 @@ impl Gui {
 
                                     if location_field.changed() {
                                         *location_dirty = true;
+                                        *location_left = None;
                                     }
                                     // Handle adddress bar shortcut.
                                     if std::mem::take(location_focus_requested) || ui.input(|i| {
@@ -602,6 +609,13 @@ impl Gui {
                                     if location_field.lost_focus() &&
                                         ui.input(|i| i.clone().key_pressed(Key::Enter))
                                     {
+                                        *location_left = Some(
+                                            window
+                                                .active_webview()
+                                                .and_then(|webview| webview.url())
+                                                .map(|url| url.to_string())
+                                                .unwrap_or_default(),
+                                        );
                                         window.queue_user_interface_command(
                                             UserInterfaceCommand::Go(location.clone()),
                                         );
@@ -809,14 +823,19 @@ impl Gui {
     /// Updates the location field from the given [`RunningAppState`], unless the user has started
     /// editing it without clicking Go, returning true iff it has changed (needing an egui update).
     fn update_location_in_toolbar(&mut self, window: &ServoShellWindow) -> bool {
-        // User edited without clicking Go?
-        if self.location_dirty {
-            return false;
-        }
-
         let current_url_string = window
             .active_webview()
             .and_then(|webview| Some(webview.url()?.to_string()));
+
+        // User edited without clicking Go, or is not there yet?
+        if self.location_dirty {
+            if self.location_left.is_none() || self.location_left == current_url_string {
+                return false;
+            }
+            self.location_dirty = false;
+            self.location_left = None;
+        }
+
         match current_url_string {
             Some(location) if location != self.location => {
                 self.location = location;
