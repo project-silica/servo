@@ -249,7 +249,7 @@ fn build_single_lib(compiled_libraries: &mut HashSet<Libs>, target: &String, lib
             (
                 "silica",
                 &[
-                    "gfx/angle/checkout/src/common/system_utils_posix.cpp",
+                    "gfx/angle/checkout/src/common/system_utils_silica.cpp",
                 ][..],
             ),
             (

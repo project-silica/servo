@@ -26,7 +26,6 @@ pub(crate) fn new_socket(domain: libc::c_int, socket_type: libc::c_int) -> io::R
         target_os = "solaris",
         target_os = "hermit",
         target_os = "cygwin",
-        target_os = "silica",
     ))]
     let socket_type = socket_type | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
     // WASI doesn't have the concept of `fork`ing or `exec`ing processes, so

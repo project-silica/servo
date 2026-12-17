@@ -488,6 +488,12 @@ raw-window-handle = { path = "third_party/raw-window-handle" }
 arboard = { path = "third_party/arboard" }
 rfd = { path = "third_party/rfd" }
 accesskit_winit = { path = "third_party/accesskit_winit" }
+parking_lot_core = { path = "third_party/parking_lot_core" }
+tempfile = { path = "third_party/tempfile" }
+same-file = { path = "third_party/same-file" }
+backtrace = { path = "third_party/backtrace" }
+zeitstempel = { path = "third_party/zeitstempel" }
+sys-locale = { path = "third_party/sys-locale" }
 
 [patch."https://github.com/servo/stylo"]
 stylo = { path = "third_party/stylo" }

@@ -117,25 +117,23 @@ impl Verifier {
             );
         };
 
+        // Whom to trust is the system's to say, in the certificates a program
+        // is given (`certs:ro`). Without them nobody is trusted.
         #[cfg(target_os = "silica")]
         {
             use rustls::pki_types::pem::PemObject;
-            let mut loaded = 0usize;
-            for path in ["/certs/ca-certificates.pem", "/etc/ssl/certs/ca-certificates.pem"] {
-                if let Ok(iter) = pki_types::CertificateDer::pem_file_iter(path) {
-                    let ders: Vec<_> = iter.filter_map(Result::ok).collect();
-                    let (added, _) = root_store.add_parsable_certificates(ders);
-                    loaded += added;
-                    if loaded > 0 {
-                        log::debug!("Loaded {loaded} CA root certificates from Silica {path}");
-                        break;
-                    }
-                }
+
+            const CERTS: &str = "/certs/ca-certificates.pem";
+            let unread = |e: pki_types::pem::Error| TlsError::General(format!("{CERTS}: {e}"));
+            let certs = pki_types::CertificateDer::pem_file_iter(CERTS)
+                .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+                .map_err(unread)?;
+            let (_, ignored) = root_store.add_parsable_certificates(certs);
+            if ignored > 0 {
+                log::warn!("{ignored} CA root certificates of {CERTS} cannot be used");
             }
             if root_store.is_empty() {
-                root_store.add_parsable_certificates(
-                    webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().cloned(),
-                );
+                return Err(TlsError::General(format!("{CERTS}: no CA root certificates")));
             }
         }
 

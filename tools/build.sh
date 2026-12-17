@@ -67,7 +67,7 @@ prepare_crate() {
   cp "$patch_file" "$out/.silica-patched"
 }
 prepare_crate mozjs_sys 153.8.0-0 "$SERVO_DIR/patches/mozjs_sys/0001-silica-native-target.patch" "$MOZJS_VENDOR"
-prepare_crate aws-lc-sys 0.47.0 "$SERVO_DIR/patches/aws-lc-sys/0001-silica-getentropy.patch" "$AWSLC_VENDOR"
+prepare_crate aws-lc-sys 0.47.0 "$SERVO_DIR/patches/aws-lc-sys/0001-silica-target.patch" "$AWSLC_VENDOR"
 prepare_crate bindgen 0.72.1 "$SERVO_DIR/patches/bindgen/0001-self-naming-template-layout.patch" "$BINDGEN_VENDOR"
 prepare_crate libsqlite3-sys 0.36.0 "$SERVO_DIR/patches/libsqlite3-sys/0001-silica-native-files.patch" "$SQLITE_VENDOR"
 
@@ -85,7 +85,7 @@ echo "[servo] building servoshell ($TARGET, profile=$PROFILE)..."
 (
   cd "$SERVO_DIR"
   CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
-    cargo +silica-x86_64 build \
+    "$WS/os/tools/silica-cargo.sh" build \
       --target "$TARGET" \
       "${CARGO_PROFILE_ARGS[@]}" \
       --config "patch.crates-io.mozjs_sys.path=\"$MOZJS_VENDOR\"" \
@@ -135,13 +135,12 @@ if [ "$DO_BUNDLE" -eq 1 ]; then
   fi
   cp "$SERVO_DIR/silica-app.toml" "$STAGE/silica-app.toml"
   cp -a "$SERVO_DIR/resources/." "$STAGE/resources/"
-  # Bundle isolated media-decoder if built in sibling project-silica/media.
-  for dec in "$WS/target/media-target/$TARGET/release/media-decoder" "$WS/target/media-target/$TARGET/debug/media-decoder"; do
-    if [ -f "$dec" ]; then
-      cp "$dec" "$STAGE/media-decoder.elf"
-      break
-    fi
-  done
+  # What decodes video and sound is a program of its own, which is given
+  # nothing but the stream: built here for the same reason.
+  echo "[servo] building media-decoder..."
+  (cd "$WS/media" && CARGO_TARGET_DIR="$WS/target/media-target" \
+    "$WS/os/tools/silica-cargo.sh" build --release --target "$TARGET" -p media-decoder)
+  cp "$WS/target/media-target/$TARGET/release/media-decoder" "$STAGE/media-decoder.elf"
   cp -a "$STAGE/." "$BUNDLE_DIR/files/"
   "$PKGMAKE" keys "$SEED" "$BUNDLE_DIR/pkg.keys"
   "$PKGMAKE" bundle "$SEED" servo "$STAGE" "$BUNDLE_DIR/manifest" "$BUNDLE_DIR/sig"

@@ -9,13 +9,14 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::fs;
+use std::fs::{self, File};
+use std::io;
+use std::os::silica::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use log::debug;
-use read_fonts::FileRef::{Collection, Font as SingleFont};
-use read_fonts::{FileRef, FontRef, TableProvider};
+use log::{debug, warn};
+use read_fonts::{FontRef, TableProvider};
 use servo_base::text::UnicodeBlockMethod;
 use skrifa::string::StringId;
 use skrifa::{GlyphId, MetadataProvider};
@@ -99,6 +100,77 @@ fn collect_font_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The tables of a font that say what it is called, how it looks and which
+/// characters it has.
+const DESCRIBING_TABLES: [&[u8; 4]; 6] = [b"OS/2", b"cmap", b"head", b"maxp", b"name", b"post"];
+
+fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    let mut done = 0;
+    while done < buf.len() {
+        match file.read_at(&mut buf[done..], offset + done as u64)? {
+            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+            n => done += n,
+        }
+    }
+    Ok(())
+}
+
+fn be_u32(bytes: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+/// Where each font of `file` starts: a collection holds several.
+fn face_offsets(file: &File) -> io::Result<Vec<u64>> {
+    let mut header = [0; 12];
+    read_exact_at(file, &mut header, 0)?;
+    if &header[..4] != b"ttcf" {
+        return Ok(vec![0]);
+    }
+    // A face is told apart by 16 bits.
+    let count = be_u32(&header, 8).min(u16::MAX as u32) as usize;
+    let mut offsets = vec![0; count * 4];
+    read_exact_at(file, &mut offsets, 12)?;
+    Ok((0..count)
+        .map(|i| be_u32(&offsets, i * 4) as u64)
+        .collect())
+}
+
+/// The font at `start` of `file` with nothing but its [`DESCRIBING_TABLES`].
+/// The outlines, which are nearly all of a file, are read when the font is
+/// used, not by every process that asks which fonts there are.
+fn read_description(file: &File, start: u64) -> io::Result<Vec<u8>> {
+    const HEADER: usize = 12;
+    const RECORD: usize = 16;
+    let length = file.metadata()?.len();
+
+    let mut header = [0; HEADER];
+    read_exact_at(file, &mut header, start)?;
+    let mut records = vec![0; u16::from_be_bytes([header[4], header[5]]) as usize * RECORD];
+    read_exact_at(file, &mut records, start + HEADER as u64)?;
+    let wanted: Vec<&[u8]> = records
+        .chunks_exact(RECORD)
+        .filter(|record| DESCRIBING_TABLES.iter().any(|tag| record[..4] == tag[..]))
+        .collect();
+
+    header[4..6].copy_from_slice(&(wanted.len() as u16).to_be_bytes());
+    let mut font = header.to_vec();
+    font.resize(HEADER + wanted.len() * RECORD, 0);
+    for (i, record) in wanted.into_iter().enumerate() {
+        let (offset, size) = (be_u32(record, 8) as u64, be_u32(record, 12) as u64);
+        if offset + size > length {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        let at = font.len();
+        font.resize(at + size as usize, 0);
+        read_exact_at(file, &mut font[at..], offset)?;
+        font.resize(font.len().next_multiple_of(4), 0);
+        let to = &mut font[HEADER + i * RECORD..][..RECORD];
+        to.copy_from_slice(record);
+        to[8..12].copy_from_slice(&(at as u32).to_be_bytes());
+    }
+    Ok(font)
+}
+
 fn extract_family_name(font: &FontRef<'_>) -> Option<String> {
     // Prefer Typographic Family (16), then standard Family Name (1).
     for id in [StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FAMILY_NAME] {
@@ -178,29 +250,31 @@ impl FontList {
 
         let mut family_map: HashMap<String, Vec<FontEntry>> = HashMap::new();
         for path in &files {
-            let Ok(bytes) = fs::read(path) else {
-                continue;
-            };
             let Some(path_str) = path.to_str() else {
                 continue;
             };
-            let Ok(file_ref) = FileRef::new(&bytes) else {
-                continue;
+            let faces = File::open(path).and_then(|file| Ok((face_offsets(&file)?, file)));
+            let (offsets, file) = match faces {
+                Ok(faces) => faces,
+                Err(error) => {
+                    warn!("silica fonts: {path_str}: {error}");
+                    continue;
+                },
             };
-            match file_ref {
-                SingleFont(font) => {
-                    let (name, entry) = extract_font_entry(&font, 0, path_str);
-                    debug!("silica fonts: indexed {} ({})", name, path_str);
-                    family_map.entry(name).or_default().push(entry);
-                },
-                Collection(ttc) => {
-                    for (idx, font_res) in ttc.iter().enumerate() {
-                        if let Ok(font) = font_res {
-                            let (name, entry) = extract_font_entry(&font, idx as u16, path_str);
-                            family_map.entry(name).or_default().push(entry);
-                        }
-                    }
-                },
+            for (index, start) in offsets.into_iter().enumerate() {
+                let font = match read_description(&file, start) {
+                    Ok(font) => font,
+                    Err(error) => {
+                        warn!("silica fonts: {path_str}, face {index}: {error}");
+                        continue;
+                    },
+                };
+                let Ok(font) = FontRef::new(&font) else {
+                    continue;
+                };
+                let (name, entry) = extract_font_entry(&font, index as u16, path_str);
+                debug!("silica fonts: indexed {name} ({path_str})");
+                family_map.entry(name).or_default().push(entry);
             }
         }
 

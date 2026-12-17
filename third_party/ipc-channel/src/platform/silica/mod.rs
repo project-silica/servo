@@ -82,6 +82,12 @@ pub fn oneshot_server_endpoint(name: &str) -> Option<u64> {
         .and_then(|rec| rec.endpoint_cap)
 }
 
+/// Close the one-shot server that `sends` was derived from, for a process that
+/// ended and so cannot: `accept` fails if it still waits.
+pub fn close_oneshot_server(sends: &CapHandle) {
+    let _ = raw_send_caps(sends.slot(), LABEL_CLOSE, &[], Vec::new());
+}
+
 struct ChannelMessage(IpcMessage);
 
 fn frame_bits_for_len(len: usize) -> Option<u8> {
@@ -192,6 +198,12 @@ fn spawn_endpoint_pump(
                 if tx.send(ChannelMessage(msg)).is_err() {
                     break;
                 }
+            }
+            // Closed before anyone connected: whoever waits for the first
+            // message finds the channel closed.
+            if let (false, Some(ready)) = (notified, on_first_msg) {
+                drop(tx);
+                let _ = ready.send(true);
             }
             drop(_keep_alive);
         });
@@ -649,6 +661,8 @@ impl OsIpcOneShotServer {
             .ok_or(ChannelError::ChannelClosedError)?;
         record.accept();
         ONE_SHOT_SERVERS.lock().unwrap().remove(&self.name);
+        // It holds a sender, which would keep a closed channel open.
+        drop(record);
         let ipc_message = self.receiver.recv()?;
         Ok((self.receiver, ipc_message))
     }

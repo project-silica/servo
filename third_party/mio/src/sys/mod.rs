@@ -53,13 +53,18 @@ cfg_os_poll! {
 #[cfg(any(
     unix,
     target_os = "hermit",
-    target_os = "silica",
     all(target_os = "wasi", not(target_env = "p1"))
 ))]
 cfg_os_poll! {
     mod unix;
     #[allow(unused_imports)]
     pub use self::unix::*;
+}
+
+#[cfg(target_os = "silica")]
+cfg_os_poll! {
+    mod silica;
+    pub(crate) use self::silica::*;
 }
 
 #[cfg(windows)]

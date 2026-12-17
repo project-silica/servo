@@ -16,7 +16,6 @@ caps = [
     "net:dns",
     "net:tcp",
     "net:udp",
-    "net:loopback-listen",
     "audio:play",
     "audio:capture",
     "camera:capture",
@@ -27,4 +26,5 @@ caps = [
     "notify",
     "bundle:ro",
     "dir:profile:rw",
+    "dir:cache:rw",
 ]
