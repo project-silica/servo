@@ -68,19 +68,11 @@ mod platform {
 
         #[expect(unsafe_code)]
         pub fn font_data_and_index(&self) -> Option<FontDataAndIndex> {
-            let path = Path::new(&*self.path);
-            let data = if let Ok(file) = File::open(path) {
-                if let Ok(mmap) = unsafe { Mmap::map(&file) } {
-                    FontData::from_mmap(mmap)
-                } else {
-                    FontData::from_vec(std::fs::read(path).ok()?)
-                }
-            } else {
-                return None;
-            };
+            let file = File::open(Path::new(&*self.path)).ok()?;
+            let mmap = unsafe { Mmap::map(&file).ok()? };
 
             Some(FontDataAndIndex {
-                data,
+                data: FontData::from_mmap(mmap),
                 index: self.face_index as u32,
             })
         }

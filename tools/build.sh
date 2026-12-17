@@ -38,6 +38,7 @@ CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$WS/target/servo-target}"
 MOZJS_VENDOR="$WS/target/servo-vendor/mozjs_sys"
 AWSLC_VENDOR="$WS/target/servo-vendor/aws-lc-sys"
 BINDGEN_VENDOR="$WS/target/servo-vendor/bindgen"
+SQLITE_VENDOR="$WS/target/servo-vendor/libsqlite3-sys"
 
 if [ ! -x "$LLVM_BIN/clang" ] || [ ! -d "$SYSROOT/include" ]; then
   echo "error: Silica LLVM/sysroot not found ($LLVM_BIN / $SYSROOT); run ./tools/init.sh first" >&2
@@ -68,6 +69,7 @@ prepare_crate() {
 prepare_crate mozjs_sys 153.8.0-0 "$SERVO_DIR/patches/mozjs_sys/0001-silica-native-target.patch" "$MOZJS_VENDOR"
 prepare_crate aws-lc-sys 0.47.0 "$SERVO_DIR/patches/aws-lc-sys/0001-silica-getentropy.patch" "$AWSLC_VENDOR"
 prepare_crate bindgen 0.72.1 "$SERVO_DIR/patches/bindgen/0001-self-naming-template-layout.patch" "$BINDGEN_VENDOR"
+prepare_crate libsqlite3-sys 0.36.0 "$SERVO_DIR/patches/libsqlite3-sys/0001-silica-native-files.patch" "$SQLITE_VENDOR"
 
 CARGO_PROFILE_ARGS=()
 OUT_SUBDIR="debug"
@@ -76,7 +78,8 @@ if [ "$PROFILE" = "release" ]; then
   OUT_SUBDIR="release"
 fi
 
-FEATURES="bundled,default_tooling,js_jit,multiprocess,webgl,webgpu,subtlecrypto"
+# Servo's own default features, without the gamepads Silica has no driver for.
+FEATURES="bundled,default_tooling,js_jit,max_log_level,multiprocess,servo/default_web_features,webgl,webgpu,webxr"
 
 echo "[servo] building servoshell ($TARGET, profile=$PROFILE)..."
 (
@@ -88,6 +91,7 @@ echo "[servo] building servoshell ($TARGET, profile=$PROFILE)..."
       --config "patch.crates-io.mozjs_sys.path=\"$MOZJS_VENDOR\"" \
       --config "patch.crates-io.aws-lc-sys.path=\"$AWSLC_VENDOR\"" \
       --config "patch.crates-io.bindgen.path=\"$BINDGEN_VENDOR\"" \
+      --config "patch.crates-io.libsqlite3-sys.path=\"$SQLITE_VENDOR\"" \
       --bin servoshell \
       --no-default-features \
       --features "$FEATURES"

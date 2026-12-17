@@ -343,7 +343,7 @@ pub fn spawn_multiprocess(
     } else {
         1
     };
-    let opts = format!("content_process=1\0ipc_token={token}\0");
+    let opts = format!("arg=--content-process arg={token}");
 
     let child = if let Some(img) = cached.as_ref() {
         let spec = ChildSpecEx {

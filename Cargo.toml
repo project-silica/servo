@@ -467,6 +467,7 @@ lto = "thin"
 codegen-units = 1
 
 [patch.crates-io]
+memmap2 = { path = "third_party/memmap2" }
 libc = { path = "../mlibc/crates/libc" }
 inventory = { path = "third_party/inventory" }
 getrandom = { path = "third_party/getrandom-0.4" }
@@ -482,6 +483,11 @@ mozangle = { path = "third_party/mozangle" }
 wr_glyph_rasterizer = { path = "third_party/wr_glyph_rasterizer" }
 surfman = { path = "third_party/surfman" }
 ipc-channel = { path = "third_party/ipc-channel" }
+winit = { path = "third_party/winit" }
+raw-window-handle = { path = "third_party/raw-window-handle" }
+arboard = { path = "third_party/arboard" }
+rfd = { path = "third_party/rfd" }
+accesskit_winit = { path = "third_party/accesskit_winit" }
 
 [patch."https://github.com/servo/stylo"]
 stylo = { path = "third_party/stylo" }

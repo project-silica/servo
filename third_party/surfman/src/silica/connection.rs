@@ -1,15 +1,15 @@
-//! Represents a connection to Silica's native EGL display (`EGL_PLATFORM_SURFACELESS_MESA`).
+//! Represents a connection to Silica's EGL display.
 
 use super::device::{Adapter, Device, NativeDevice};
 use super::surface::NativeWidget;
 use crate::base::egl::device::EGL_FUNCTIONS;
-use crate::base::egl::ffi::EGL_PLATFORM_SURFACELESS_MESA;
 use crate::egl;
-use crate::egl::types::{EGLAttrib, EGLDisplay};
+use crate::egl::types::EGLDisplay;
 use crate::info::GLApi;
 use crate::Error;
 
 use euclid::default::Size2D;
+use raw_window_handle::RawWindowHandle;
 
 use std::os::raw::c_void;
 use std::sync::Arc;
@@ -33,20 +33,12 @@ unsafe impl Send for NativeConnectionWrapper {}
 unsafe impl Sync for NativeConnectionWrapper {}
 
 impl Connection {
-    /// Opens a native Silica EGL display (`libEGL.so.1` / Mesa surfaceless).
+    /// Opens Silica's EGL display.
     #[inline]
     pub fn new() -> Result<Connection, Error> {
         unsafe {
             EGL_FUNCTIONS.with(|egl| {
-                let egl_display_attributes = [egl::NONE as EGLAttrib];
-                let mut egl_display = egl.GetPlatformDisplay(
-                    EGL_PLATFORM_SURFACELESS_MESA,
-                    egl::DEFAULT_DISPLAY as *mut c_void,
-                    egl_display_attributes.as_ptr(),
-                );
-                if egl_display == egl::NO_DISPLAY {
-                    egl_display = egl.GetDisplay(egl::DEFAULT_DISPLAY);
-                }
+                let egl_display = egl.GetDisplay(egl::DEFAULT_DISPLAY);
                 if egl_display == egl::NO_DISPLAY {
                     return Err(Error::ConnectionFailed);
                 }
@@ -132,25 +124,28 @@ impl Connection {
         Connection::new()
     }
 
-    /// Creates a native Silica widget descriptor from a raw handle and size.
+    /// Creates a native widget from a `silica_window_t` pointer.
     pub unsafe fn create_native_widget_from_ptr(
         &self,
         raw: *mut c_void,
         size: Size2D<i32>,
     ) -> NativeWidget {
-        NativeWidget { size, raw }
+        NativeWidget { size, window: raw }
     }
 
     /// Creates a native widget from a `WindowHandle`.
     #[inline]
     pub fn create_native_widget_from_window_handle(
         &self,
-        _: raw_window_handle::WindowHandle,
+        handle: raw_window_handle::WindowHandle,
         size: Size2D<i32>,
     ) -> Result<NativeWidget, Error> {
-        Ok(NativeWidget {
-            size,
-            raw: std::ptr::null_mut(),
-        })
+        match handle.as_raw() {
+            RawWindowHandle::Silica(handle) => Ok(NativeWidget {
+                size,
+                window: handle.window.as_ptr(),
+            }),
+            _ => Err(Error::IncompatibleNativeWidget),
+        }
     }
 }

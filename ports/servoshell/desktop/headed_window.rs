@@ -521,6 +521,12 @@ impl HeadedWindow {
         webview.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(point.into())));
     }
 
+    /// Give the address bar keyboard focus, whatever has it now.
+    fn focus_location(&self) {
+        self.gui.borrow_mut().focus_location();
+        self.winit_window.request_redraw();
+    }
+
     /// Handle key events before sending them to Servo.
     fn handle_intercepted_key_bindings(
         &self,
@@ -604,6 +610,13 @@ impl HeadedWindow {
                     window.activate_webview_by_index((index + len - 1) % len);
                 }
             })
+            .shortcut(CMD_OR_CONTROL, 'L', || self.focus_location())
+            .optional_shortcut(
+                cfg!(not(target_os = "macos")),
+                Modifiers::ALT,
+                'D',
+                || self.focus_location(),
+            )
             .shortcut(CMD_OR_CONTROL, 'T', || {
                 let url = Url::parse("servo:newtab")
                     .expect("Should be able to unconditionally parse 'servo:newtab' as URL");
