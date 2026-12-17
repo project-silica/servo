@@ -10,16 +10,21 @@
 //! - Camera & screen capture -> `uvc` (`silica.camera.Device`) & `silica.ui.Screencast`
 //! - WebRTC -> native UDP ICE + SDP + DataChannel/media transport
 
+mod audio_decoder;
 mod audio_sink;
 mod capture;
-#[cfg(target_os = "silica")]
 mod decoder;
+mod input;
+mod mixer;
 mod player;
+mod session;
+mod sound;
 mod webrtc;
 
+use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use mime::Mime;
 use servo_base::generic_channel::GenericCallback;
@@ -34,10 +39,11 @@ use servo_media_streams::capture::MediaTrackConstraintSet;
 use servo_media_streams::device_monitor::MediaDeviceMonitor;
 use servo_media_streams::registry::{MediaStreamId, register_stream};
 use servo_media_streams::{MediaOutput, MediaSocket, MediaStreamType};
-use servo_media_traits::ClientContextId;
+use servo_media_traits::{ClientContextId, MediaInstance, MediaInstanceError};
 use servo_media_webrtc::{WebRtcBackend, WebRtcController, WebRtcSignaller};
 
-pub use audio_sink::{SilicaAudioDecoder, SilicaAudioSink};
+pub use audio_decoder::SilicaAudioDecoder;
+pub use audio_sink::SilicaAudioSink;
 pub use capture::{
     SilicaDeviceMonitor, SilicaMediaOutput, SilicaMediaSocket, SilicaMediaStream,
     SilicaStreamReader,
@@ -47,11 +53,38 @@ pub use webrtc::SilicaWebRtcController;
 
 static NEXT_INSTANCE_ID: AtomicUsize = AtomicUsize::new(1);
 
-pub struct SilicaBackend;
+#[derive(Default)]
+pub struct SilicaBackend {
+    /// The players and audio contexts of each page.
+    instances: Mutex<HashMap<ClientContextId, Vec<Weak<Mutex<dyn MediaInstance>>>>>,
+}
+
+impl SilicaBackend {
+    fn register(&self, page: &ClientContextId, instance: Weak<Mutex<dyn MediaInstance>>) {
+        let mut pages = self.instances.lock().unwrap();
+        pages.retain(|_, instances| {
+            instances.retain(|instance| instance.strong_count() > 0);
+            !instances.is_empty()
+        });
+        pages.entry(*page).or_default().push(instance);
+    }
+
+    fn each_of(
+        &self,
+        page: &ClientContextId,
+        action: impl Fn(&dyn MediaInstance) -> Result<(), MediaInstanceError>,
+    ) {
+        let instances = self.instances.lock().unwrap().get(page).cloned();
+        for instance in instances.iter().flatten().filter_map(Weak::upgrade) {
+            // One that does not hear this has ended.
+            let _ = action(&*instance.lock().unwrap());
+        }
+    }
+}
 
 impl BackendInit for SilicaBackend {
     fn init() -> Box<dyn Backend> {
-        Box::new(SilicaBackend)
+        Box::new(Self::default())
     }
 }
 
@@ -91,7 +124,7 @@ impl Backend for SilicaBackend {
 
     fn create_player(
         &self,
-        _id: &ClientContextId,
+        page: &ClientContextId,
         stream_type: StreamType,
         sender: GenericCallback<PlayerEvent>,
         video_renderer: Option<Arc<Mutex<dyn video::VideoFrameRenderer>>>,
@@ -99,13 +132,16 @@ impl Backend for SilicaBackend {
         _gl_context: Box<dyn PlayerGLContext>,
     ) -> Arc<Mutex<dyn Player>> {
         let instance_id = NEXT_INSTANCE_ID.fetch_add(1, Ordering::Relaxed);
-        Arc::new(Mutex::new(SilicaPlayer::new(
+        let player = Arc::new(Mutex::new(SilicaPlayer::new(
             instance_id,
             stream_type,
             sender,
             video_renderer,
             audio_renderer,
-        )))
+        )));
+        let instance: Arc<Mutex<dyn MediaInstance>> = player.clone();
+        self.register(page, Arc::downgrade(&instance));
+        player
     }
 
     fn create_audio_context(
@@ -116,12 +152,15 @@ impl Backend for SilicaBackend {
         let (sender, _) = std::sync::mpsc::channel();
         let sender = Arc::new(Mutex::new(sender));
         let instance_id = NEXT_INSTANCE_ID.fetch_add(1, Ordering::Relaxed);
-        Ok(Arc::new(Mutex::new(AudioContext::new::<Self>(
+        let context = Arc::new(Mutex::new(AudioContext::new::<Self>(
             instance_id,
             id,
             sender,
             options,
-        )?)))
+        )?));
+        let instance: Arc<Mutex<dyn MediaInstance>> = context.clone();
+        self.register(id, Arc::downgrade(&instance));
+        Ok(context)
     }
 
     fn create_webrtc(&self, signaller: Box<dyn WebRtcSignaller>) -> WebRtcController {
@@ -188,6 +227,18 @@ impl Backend for SilicaBackend {
         } else {
             SupportsMediaType::Maybe
         }
+    }
+
+    fn mute(&self, page: &ClientContextId, muted: bool) {
+        self.each_of(page, |instance| instance.mute(muted));
+    }
+
+    fn suspend(&self, page: &ClientContextId) {
+        self.each_of(page, |instance| instance.suspend());
+    }
+
+    fn resume(&self, page: &ClientContextId) {
+        self.each_of(page, |instance| instance.resume());
     }
 
     fn get_device_monitor(&self) -> Box<dyn MediaDeviceMonitor> {

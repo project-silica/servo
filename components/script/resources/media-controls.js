@@ -19,7 +19,8 @@
     },
     end: {
       playing: ENDED,
-      paused: ENDED
+      paused: ENDED,
+      ended: ENDED
     },
     error: {
       buffering: ERRORED,
@@ -29,6 +30,8 @@
     pause: {
       buffering: PAUSED,
       playing: PAUSED,
+      // The controls may be made while the event that says this is on its way.
+      paused: PAUSED,
       // https://html.spec.whatwg.org/multipage/#playing-the-media-resource
       // > It is possible for a media element to have both ended playback
       // > and paused for user interaction at the same time.
@@ -37,7 +40,8 @@
     play: {
       buffering: PLAYING,
       ended: PLAYING,
-      paused: PLAYING
+      paused: PLAYING,
+      playing: PLAYING
     }
   };
 

@@ -478,7 +478,8 @@ impl HTMLMediaElement {
             .as_ref()
             .is_some_and(|player| !player.lock().unwrap().paused());
 
-        if self.is_potentially_playing() && !is_playing {
+        let should_play = self.is_potentially_playing();
+        if should_play && !is_playing {
             if let Some(ref player) = *self.player.borrow() {
                 let player = player.lock().unwrap();
 
@@ -492,7 +493,8 @@ impl HTMLMediaElement {
                     error!("Could not play media: {error:?}");
                 }
             }
-        } else if is_playing &&
+        } else if !should_play &&
+            is_playing &&
             let Some(ref player) = *self.player.borrow() &&
             let Err(error) = player.lock().unwrap().pause()
         {
@@ -2918,7 +2920,7 @@ impl HTMLMediaElement {
         );
     }
 
-    fn playback_seek_done(&self, cx: &JSContext, position: f64) {
+    fn playback_seek_done(&self, cx: &mut JSContext, position: f64) {
         // If the seek was initiated by script or by the user agent itself continue with the
         // following steps, otherwise abort.
         let delta = (position - self.current_seek_position.get()).abs();
@@ -2927,6 +2929,12 @@ impl HTMLMediaElement {
         }
 
         // <https://html.spec.whatwg.org/multipage/#dom-media-seek>
+        // Step 12. The media data for the new playback position is available. After the end of
+        // playback there was only current data.
+        if self.ready_state.get() == ReadyState::HaveCurrentData {
+            self.change_ready_state(cx, ReadyState::HaveEnoughData);
+        }
+
         // Step 13. Await a stable state.
         let task = MediaElementMicrotask::Seeked {
             elem: Dom::from_ref(self),
