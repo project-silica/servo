@@ -37,43 +37,37 @@ LLVM_BIN="${SILICA_LLVM_BIN:-$WS/target/llvm-silica/bin}"
 CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$WS/target/servo-target}"
 MOZJS_VENDOR="$WS/target/servo-vendor/mozjs_sys"
 AWSLC_VENDOR="$WS/target/servo-vendor/aws-lc-sys"
+BINDGEN_VENDOR="$WS/target/servo-vendor/bindgen"
 
 if [ ! -x "$LLVM_BIN/clang" ] || [ ! -d "$SYSROOT/include" ]; then
   echo "error: Silica LLVM/sysroot not found ($LLVM_BIN / $SYSROOT); run ./tools/init.sh first" >&2
   exit 1
 fi
 
-# Materialize patched mozjs_sys cleanly inside disposable target/ without storing
-# 170 MiB of upstream SpiderMonkey source in git.
-if [ ! -f "$MOZJS_VENDOR/.silica-patched" ]; then
-  echo "[servo] preparing patched mozjs_sys in $MOZJS_VENDOR"
-  cargo fetch --manifest-path "$SERVO_DIR/Cargo.toml" --locked >/dev/null 2>&1 || true
-  MOZJS_SRC="$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/mozjs_sys-153.8.0-0 2>/dev/null | head -n1 || true)"
-  if [ -z "$MOZJS_SRC" ]; then
-    echo "error: mozjs_sys-153.8.0-0 not found in cargo registry cache" >&2
+# Materialize patched upstream crates inside disposable target/ without storing
+# their source in git. The copy is rebuilt whenever its patch changes.
+prepare_crate() {
+  local crate="$1" version="$2" patch_file="$3" out="$4" src
+  cmp -s "$patch_file" "$out/.silica-patched" && return
+  echo "[servo] preparing patched $crate in $out"
+  src="$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/"$crate-$version" 2>/dev/null | head -n1 || true)"
+  if [ -z "$src" ]; then
+    cargo fetch --manifest-path "$SERVO_DIR/Cargo.toml" --locked
+    src="$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/"$crate-$version" 2>/dev/null | head -n1 || true)"
+  fi
+  if [ -z "$src" ]; then
+    echo "error: $crate-$version not found in cargo registry cache" >&2
     exit 1
   fi
-  rm -rf "$MOZJS_VENDOR"
-  mkdir -p "$(dirname "$MOZJS_VENDOR")"
-  cp -a "$MOZJS_SRC" "$MOZJS_VENDOR"
-  (cd "$MOZJS_VENDOR" && patch -p1 < "$SERVO_DIR/patches/mozjs_sys/0001-silica-native-target.patch")
-  touch "$MOZJS_VENDOR/.silica-patched"
-fi
-
-if [ ! -f "$AWSLC_VENDOR/.silica-patched" ]; then
-  echo "[servo] preparing patched aws-lc-sys in $AWSLC_VENDOR"
-  cargo fetch --manifest-path "$SERVO_DIR/Cargo.toml" --locked >/dev/null 2>&1 || true
-  AWSLC_SRC="$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/aws-lc-sys-0.47.0 2>/dev/null | head -n1 || true)"
-  if [ -z "$AWSLC_SRC" ]; then
-    echo "error: aws-lc-sys-0.47.0 not found in cargo registry cache" >&2
-    exit 1
-  fi
-  rm -rf "$AWSLC_VENDOR"
-  mkdir -p "$(dirname "$AWSLC_VENDOR")"
-  cp -a "$AWSLC_SRC" "$AWSLC_VENDOR"
-  (cd "$AWSLC_VENDOR" && patch -p1 < "$SERVO_DIR/patches/aws-lc-sys/0001-silica-getentropy.patch")
-  touch "$AWSLC_VENDOR/.silica-patched"
-fi
+  rm -rf "$out"
+  mkdir -p "$(dirname "$out")"
+  cp -a "$src" "$out"
+  (cd "$out" && patch -p1 < "$patch_file")
+  cp "$patch_file" "$out/.silica-patched"
+}
+prepare_crate mozjs_sys 153.8.0-0 "$SERVO_DIR/patches/mozjs_sys/0001-silica-native-target.patch" "$MOZJS_VENDOR"
+prepare_crate aws-lc-sys 0.47.0 "$SERVO_DIR/patches/aws-lc-sys/0001-silica-getentropy.patch" "$AWSLC_VENDOR"
+prepare_crate bindgen 0.72.1 "$SERVO_DIR/patches/bindgen/0001-self-naming-template-layout.patch" "$BINDGEN_VENDOR"
 
 CARGO_PROFILE_ARGS=()
 OUT_SUBDIR="debug"
@@ -93,6 +87,7 @@ echo "[servo] building servoshell ($TARGET, profile=$PROFILE)..."
       "${CARGO_PROFILE_ARGS[@]}" \
       --config "patch.crates-io.mozjs_sys.path=\"$MOZJS_VENDOR\"" \
       --config "patch.crates-io.aws-lc-sys.path=\"$AWSLC_VENDOR\"" \
+      --config "patch.crates-io.bindgen.path=\"$BINDGEN_VENDOR\"" \
       --bin servoshell \
       --no-default-features \
       --features "$FEATURES"
@@ -118,37 +113,33 @@ fi
 echo "[servo] built -> $BIN ($(ls -lh "$BIN" | awk '{print $5}'))"
 
 if [ "$DO_BUNDLE" -eq 1 ]; then
-  PKGMAKE=""
-  for cand in "$WS/target/host-tools/release/pkgmake" "$WS/target/host-tools/debug/pkgmake"; do
-    if [ -x "$cand" ]; then
-      PKGMAKE="$cand"
+  # Built here, so that what signs is what the checkout says.
+  PKGMAKE="$WS/target/host-tools/release/pkgmake"
+  (cd "$WS/os" && RUSTC_WRAPPER="" CARGO_TARGET_DIR="$WS/target/host-tools" cargo build --release -q -p silica-host --bin pkgmake)
+  SEED="${SILICA_BOOT_SEED:-$WS/target/keys/boot.seed}"
+  if [ ! -f "$SEED" ]; then
+    echo "error: no signing seed at $SEED: ./tools/boot.sh --system makes one" >&2
+    exit 1
+  fi
+  BUNDLE_DIR="$WS/target/bundles/servo.pkg"
+  STAGE="$WS/target/servo-bundle-stage"
+  rm -rf "$STAGE" "$BUNDLE_DIR"
+  mkdir -p "$STAGE/bin" "$STAGE/resources" "$BUNDLE_DIR/files"
+  cp "$BIN" "$STAGE/bin/servoshell"
+  if [ -x "$LLVM_BIN/llvm-strip" ]; then
+    "$LLVM_BIN/llvm-strip" --strip-unneeded "$STAGE/bin/servoshell"
+  fi
+  cp "$SERVO_DIR/silica-app.toml" "$STAGE/silica-app.toml"
+  cp -a "$SERVO_DIR/resources/." "$STAGE/resources/"
+  # Bundle isolated media-decoder if built in sibling project-silica/media.
+  for dec in "$WS/target/media-target/$TARGET/release/media-decoder" "$WS/target/media-target/$TARGET/debug/media-decoder"; do
+    if [ -f "$dec" ]; then
+      cp "$dec" "$STAGE/media-decoder.elf"
       break
     fi
   done
-  SEED="${SILICA_BOOT_SEED:-$WS/target/keys/boot.seed}"
-  if [ -x "$PKGMAKE" ] && [ -f "$SEED" ]; then
-    BUNDLE_DIR="$WS/target/bundles/servo.pkg"
-    STAGE="$WS/target/servo-bundle-stage"
-    rm -rf "$STAGE" "$BUNDLE_DIR"
-    mkdir -p "$STAGE/bin" "$STAGE/resources" "$BUNDLE_DIR/files"
-    cp "$BIN" "$STAGE/bin/servoshell"
-    if [ -x "$LLVM_BIN/llvm-strip" ]; then
-      "$LLVM_BIN/llvm-strip" --strip-unneeded "$STAGE/bin/servoshell"
-    fi
-    cp "$SERVO_DIR/silica-app.toml" "$STAGE/silica-app.toml"
-    cp -a "$SERVO_DIR/resources/." "$STAGE/resources/"
-    # Bundle isolated media-decoder if built in sibling project-silica/media.
-    for dec in "$WS/target/media-target/$TARGET/release/media-decoder" "$WS/target/media-target/$TARGET/debug/media-decoder"; do
-      if [ -f "$dec" ]; then
-        cp "$dec" "$STAGE/media-decoder.elf"
-        break
-      fi
-    done
-    cp -a "$STAGE/." "$BUNDLE_DIR/files/"
-    "$PKGMAKE" keys "$SEED" "$BUNDLE_DIR/pkg.keys"
-    "$PKGMAKE" bundle "$SEED" servo "$STAGE" "$BUNDLE_DIR/manifest" "$BUNDLE_DIR/sig"
-    echo "[servo] signed pkgstore bundle written to $BUNDLE_DIR"
-  else
-    echo "warning: skipping --bundle (pkgmake or boot.seed not built yet)" >&2
-  fi
+  cp -a "$STAGE/." "$BUNDLE_DIR/files/"
+  "$PKGMAKE" keys "$SEED" "$BUNDLE_DIR/pkg.keys"
+  "$PKGMAKE" bundle "$SEED" servo "$STAGE" "$BUNDLE_DIR/manifest" "$BUNDLE_DIR/sig"
+  echo "[servo] signed pkgstore bundle written to $BUNDLE_DIR"
 fi

@@ -26,7 +26,7 @@ diff --git a/build.rs b/build.rs
          cxxflags.push(String::from("-stdlib=libc++"));
      }
  
-@@ -418,6 +420,23 @@
+@@ -418,6 +420,16 @@
              .clang_arg(env::var("WASI_SYSROOT").unwrap().to_string());
      }
  
@@ -37,20 +37,13 @@ diff --git a/build.rs b/build.rs
 +        );
 +        builder = builder
 +            .clang_arg(format!("--target={silica_target}"))
-+            .clang_arg(format!("--sysroot={}", sysroot.display()))
-+            .clang_arg("-D__silica__")
-+            .clang_arg("-D_LIBCPP_NO_ABI_TAG")
-+            .clang_arg("-D_LIBCPP___TYPE_TRAITS_ALIGNED_UNION_H")
-+            .clang_arg("-isystem")
-+            .clang_arg(sysroot.join("include/c++/v1").display().to_string())
-+            .clang_arg("-isystem")
-+            .clang_arg(sysroot.join("include").display().to_string());
++            .clang_arg(format!("--sysroot={}", sysroot.display()));
 +    }
 +
      if target == BuildTarget::JSGlue {
          builder = builder
              .parse_callbacks(Box::new(JSGlueCargoCallbacks::default()))
-@@ -489,7 +508,7 @@
+@@ -489,7 +501,7 @@
      }
      if let Some(cxxstdlib) = env::var("CXXSTDLIB").ok() {
          println!("cargo:rustc-link-lib={cxxstdlib}");
@@ -59,7 +52,7 @@ diff --git a/build.rs b/build.rs
          println!("cargo:rustc-link-lib=c++");
      } else if target.contains("windows") && target.contains("gnu") {
          println!("cargo:rustc-link-lib=stdc++");
-@@ -513,8 +532,10 @@
+@@ -513,8 +525,10 @@
  /// Check env variable conditions to decide if we need to link pre-built archive first.
  /// And then return bool value to notify if we need to build from source instead.
  fn should_build_from_source() -> bool {
@@ -72,7 +65,7 @@ diff --git a/build.rs b/build.rs
          true
      } else if env::var_os("MOZJS_CREATE_ARCHIVE").is_some() {
          println!(
-@@ -621,7 +642,8 @@
+@@ -621,7 +635,8 @@
          let is_apple = target_triple.contains("apple");
          let is_freebsd = target_triple.contains("freebsd");
          let is_ohos = target_triple.contains("ohos");

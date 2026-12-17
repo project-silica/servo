@@ -402,18 +402,9 @@ fn build_translator(compiled_libraries: &mut HashSet<Libs>, target: &String) {
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("silica") {
         if let Ok(sysroot) = env::var("SILICA_SYSROOT") {
-            let sysroot_path = PathBuf::from(&sysroot);
             builder = builder
                 .clang_arg(format!("--target={}", target))
-                .clang_arg(format!("--sysroot={}", sysroot_path.display()))
-                .clang_arg("-D__silica__")
-                .clang_arg("-DRUST_BINDGEN")
-                .clang_arg("-D_LIBCPP_NO_ABI_TAG")
-                .clang_arg("-isystem")
-                .clang_arg(sysroot_path.join("include/c++/v1").display().to_string())
-                .clang_arg("-isystem")
-                .clang_arg(sysroot_path.join("include").display().to_string())
-                .blocklist_type("std::.*");
+                .clang_arg(format!("--sysroot={}", sysroot));
         }
     }
 
