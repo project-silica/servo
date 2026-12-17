@@ -1000,7 +1000,7 @@ async fn wait_for_response(
                 }
             },
             ResponseBody::Done(_) | ResponseBody::Empty => {},
-            _ => unreachable!(),
+            ResponseBody::Receiving(_) | ResponseBody::Streamed => unreachable!(),
         }
     }
 }

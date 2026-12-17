@@ -14,7 +14,7 @@ use sea_query::{ColumnDef, Expr, ExprTrait, Iden, OnConflict, Query, SqliteQuery
 use sea_query_rusqlite::RusqliteBinder;
 use servo_config::pref;
 use servo_url::ServoUrl;
-use tokio::sync::{Mutex as TokioMutex, RwLock as TokioRwLock};
+use tokio::sync::Mutex as TokioMutex;
 
 use crate::http_cache::{CacheEntry, CacheKey, CachedResource};
 
@@ -147,7 +147,7 @@ impl DiskCache {
     /// Restores a cache entry from the disk if it exists.
     /// Deletes the entry from the disk cache
     #[servo_tracing::instrument(skip(self))]
-    pub(crate) async fn get(&self, key: CacheKey) -> Option<Arc<TokioRwLock<Vec<CachedResource>>>> {
+    pub(crate) async fn get(&self, key: CacheKey) -> Option<CacheEntry> {
         let bytes = {
             // we lock the metadata before we update the sqlite database so that
             // the database and metadata are consistent when this lock is released.
@@ -203,9 +203,7 @@ impl DiskCache {
             error!("Could not deserialize cached resource");
             return None;
         };
-        let deserialized_vec_cached_response = Arc::new(TokioRwLock::new(value));
-
-        Some(deserialized_vec_cached_response)
+        Some(CacheEntry::new(value))
     }
 
     /// Stores a [`CacheEntry`]` to disk.

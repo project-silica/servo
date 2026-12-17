@@ -1385,6 +1385,9 @@ pub async fn http_redirect_fetch(
     fetch_response
 }
 
+/// The largest body that is kept, for the cache, beside being passed on.
+const KEPT_BODY_LIMIT: usize = 16 * 1024 * 1024;
+
 /// [HTTP network or cache fetch](https://fetch.spec.whatwg.org/#concept-http-network-or-cache-fetch)
 #[async_recursion]
 #[servo_tracing::instrument(skip_all,fields(url=fetch_params.request.url().as_str()))]
@@ -1624,6 +1627,7 @@ async fn http_network_or_cache_fetch(
     }
 
     // TODO(#33616) Step 8.22 If there’s a proxy-authentication entry, use it as appropriate.
+    let mut refreshed = false;
     let should_wait = {
         // Enter critical section on cache entry.
         let mut cache_guard = block_for_cache_ready(
@@ -1685,6 +1689,8 @@ async fn http_network_or_cache_fetch(
                 match &mut response {
                     Some(response) => {
                         response.cache_state = CacheState::Validated;
+                        // Its body may still be on its way to the request it was made for.
+                        refreshed = true;
                     },
                     // The validated entry was no longer in the cache when we expected it to be.
                     None => {
@@ -1707,7 +1713,7 @@ async fn http_network_or_cache_fetch(
                     cache_guard.insert(http_request, forward_response);
                 }
             }
-            false
+            refreshed
         } else {
             true
         }
@@ -1719,6 +1725,21 @@ async fn http_network_or_cache_fetch(
         // Note: this means only the fetch from which the original network response originated
         // will be able to stream it; all others receive a cached response in one chunk.
         wait_for_inflight_requests(done_chan, &mut response).await;
+
+        // It turned out to be too large to be kept: this request makes its own way.
+        let streamed = response
+            .as_ref()
+            .is_some_and(|response| *response.body.lock() == ResponseBody::Streamed);
+        if streamed {
+            return http_network_or_cache_fetch(
+                fetch_params,
+                authentication_fetch_flag,
+                cors_flag,
+                done_chan,
+                context,
+            )
+            .await;
+        }
     }
 
     let http_request = &mut http_fetch_params.request;
@@ -2394,12 +2415,12 @@ async fn http_network_fetch(
         }
     };
 
-    let prealloc_size: usize = if let Some(possible_length) = response_stream
+    let content_length = response_stream
         .headers()
         .get(http::header::CONTENT_LENGTH)
         .and_then(|header_value| header_value.to_str().ok())
-        .and_then(|s| s.parse::<usize>().ok())
-    {
+        .and_then(|s| s.parse::<usize>().ok());
+    let prealloc_size: usize = if let Some(possible_length) = content_length {
         // For compressed content, we pre-allocate a multiple of the
         // compressed size, assuming typical content will be highly compressed.
         let multiplier: usize = if response_stream.body().is_encoded() {
@@ -2415,7 +2436,19 @@ async fn http_network_fetch(
     }
     .min(pref!(network_max_content_length) as usize);
     let _ = done_sender.send(Data::ContentLength(prealloc_size));
-    *response_body.lock() = ResponseBody::Receiving(Vec::with_capacity(prealloc_size));
+    // Whoever made the request is sent the body as it arrives. What is kept here is for the
+    // cache, and for the integrity check, which needs all of it.
+    let kept_body_limit = if request.integrity_metadata.is_empty() {
+        KEPT_BODY_LIMIT
+    } else {
+        usize::MAX
+    };
+    let is_too_large = content_length.is_some_and(|length| length > kept_body_limit);
+    *response_body.lock() = if is_too_large && !response_stream.body().is_encoded() {
+        ResponseBody::Streamed
+    } else {
+        ResponseBody::Receiving(Vec::with_capacity(prealloc_size.min(kept_body_limit)))
+    };
 
     let backpressure_state: Option<BackpressureState> =
         if let (Some(backpressure_receiver), BackpressureMode::Controlled { initial_bytes }) = (
@@ -2447,6 +2480,7 @@ async fn http_network_fetch(
             url2,
             done_sender,
             response_body,
+            kept_body_limit,
             cancellation_listener,
             backpressure_state,
             timing_ptr2,
@@ -2505,6 +2539,7 @@ async fn handle_response_stream(
     url: ServoUrl,
     done_sender: UnboundedSender<Data>,
     response_body: ServoArc<Mutex<ResponseBody>>,
+    kept_body_limit: usize,
     cancellation_listener: StdArc<CancellationListener>,
     mut backpressure_state: Option<BackpressureState>,
     timing_ptr: ResourceFetchTimingContainer,
@@ -2529,8 +2564,24 @@ async fn handle_response_stream(
                 backpressure.bytes_received += chunk.len() as u64;
             }
 
-            if let ResponseBody::Receiving(ref mut body) = *response_body2.lock() {
-                body.extend_from_slice(&chunk);
+            let wanted = {
+                let mut body = response_body2.lock();
+                match *body {
+                    ResponseBody::Receiving(ref kept)
+                        if kept.len() + chunk.len() > kept_body_limit =>
+                    {
+                        *body = ResponseBody::Streamed;
+                        true
+                    },
+                    ResponseBody::Receiving(ref mut kept) => {
+                        kept.extend_from_slice(&chunk);
+                        true
+                    },
+                    ResponseBody::Streamed => true,
+                    ResponseBody::Empty | ResponseBody::Done(_) => false,
+                }
+            };
+            if wanted {
                 let guard = backpressure_state
                     .as_mut()
                     .and_then(|s| s.guard.take());
@@ -2583,6 +2634,7 @@ async fn handle_response_stream(
     }.await.map(|_| {
         debug!("successfully finished response for {:?}", url);
         let mut body = response_body.lock();
+        let streamed = matches!(*body, ResponseBody::Streamed);
         let mut completed_body = match *body {
             ResponseBody::Receiving(ref mut body) => std::mem::take(body),
             _ => vec![],
@@ -2592,7 +2644,7 @@ async fn handle_response_stream(
         // If devtools is disabled avoid cloning, since the result would
         // be unused anyway.
         #[cfg(feature = "devtools")]
-        let devtools_response_body = if devtools_context.devtools_chan.is_some() {
+        let devtools_response_body = if devtools_context.devtools_chan.is_some() && !streamed {
             let (data, truncated, content_size) = body_for_devtools(&completed_body);
             Some(DevtoolsHttpResponseBody {
                 data: data.into(),
@@ -2602,7 +2654,9 @@ async fn handle_response_stream(
         } else {
             None
         };
-        *body = ResponseBody::Done(completed_body);
+        if !streamed {
+            *body = ResponseBody::Done(completed_body);
+        }
         #[cfg(feature = "devtools")]
         send_response_values_to_devtools(
             Some(devtools_context.headers),
@@ -2628,7 +2682,9 @@ async fn handle_response_stream(
             ResponseBody::Receiving(ref mut body) => std::mem::take(body),
             _ => vec![],
         };
-        *body = ResponseBody::Done(completed_body);
+        if !matches!(*body, ResponseBody::Streamed) {
+            *body = ResponseBody::Done(completed_body);
+        }
         timing_ptr.set_attribute(ResourceAttribute::ResponseEnd);
         let _ = done_sender.send(Data::Done);
     });
