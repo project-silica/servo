@@ -4,11 +4,13 @@ use super::connection::{Connection, NativeConnectionWrapper};
 use super::context::{Context, ContextDescriptor, NativeContext};
 use super::surface::{NativeWidget, Surface, SurfaceDataGuard, SurfaceTexture};
 use crate::base::egl::context::{self, CurrentContextGuard, EGLBackedContext};
-use crate::base::egl::surface::EGLBackedSurface;
+use crate::base::egl::device::EGL_FUNCTIONS;
+use crate::base::egl::surface::{EGLBackedSurface, EGLSurfaceObjects};
 use crate::context::ContextID;
 use crate::egl;
 use crate::egl::types::EGLint;
 use crate::gl;
+use crate::surface::Framebuffer;
 use crate::{ContextAttributes, Error, GLApi, Gl, SurfaceAccess, SurfaceInfo, SurfaceType};
 
 use euclid::default::Size2D;
@@ -111,7 +113,7 @@ impl Device {
                 attributes,
                 &[
                     egl::SURFACE_TYPE as EGLint,
-                    egl::PBUFFER_BIT as EGLint,
+                    (egl::WINDOW_BIT | egl::PBUFFER_BIT) as EGLint,
                     egl::RENDERABLE_TYPE as EGLint,
                     renderable,
                     egl::COLOR_BUFFER_TYPE as EGLint,
@@ -262,7 +264,27 @@ impl Device {
         context: &mut Context,
         size: Size2D<i32>,
     ) -> Result<(), Error> {
-        context.0.resize_bound_surface(size)
+        context.0.resize_bound_surface(size)?;
+        if let Framebuffer::Surface(surface) = &context.0.framebuffer {
+            self.window_resized(surface);
+        }
+        Ok(())
+    }
+
+    /// The window's size is the window's to say: asking EGL for it makes the next frame take
+    /// the size the window has now.
+    fn window_resized(&self, surface: &EGLBackedSurface) {
+        if let EGLSurfaceObjects::Window { egl_surface, .. } = surface.objects {
+            let mut width = 0;
+            EGL_FUNCTIONS.with(|egl| unsafe {
+                egl.QuerySurface(
+                    self.native_connection.egl_display,
+                    egl_surface,
+                    egl::WIDTH as EGLint,
+                    &mut width,
+                );
+            });
+        }
     }
 
     /// Returns the unique ID of `context`.
@@ -277,18 +299,38 @@ impl Device {
         context.0.surface_info()
     }
 
-    /// Creates either a generic FBO surface or a Silica widget-backed FBO surface.
+    /// Creates either a generic surface or one that draws to a window.
     pub fn create_surface(
         &self,
         context: &Context,
         _: SurfaceAccess,
         surface_type: SurfaceType<NativeWidget>,
     ) -> Result<Surface, Error> {
-        let size = match surface_type {
-            SurfaceType::Generic { size } => size,
-            SurfaceType::Widget { native_widget } => native_widget.size,
-        };
-        self.create_generic_surface(context, &size)
+        match surface_type {
+            SurfaceType::Generic { size } => self.create_generic_surface(context, &size),
+            SurfaceType::Widget { native_widget } => unsafe {
+                self.create_window_surface(context, &native_widget)
+            },
+        }
+    }
+
+    unsafe fn create_window_surface(
+        &self,
+        context: &Context,
+        native_widget: &NativeWidget,
+    ) -> Result<Surface, Error> {
+        let context_descriptor = self.context_descriptor(context);
+        let egl_config = context::egl_config_from_id(
+            self.native_connection.egl_display,
+            context_descriptor.egl_config_id,
+        );
+        Ok(Surface(EGLBackedSurface::new_window(
+            self.native_connection.egl_display,
+            egl_config,
+            native_widget.window,
+            context.0.id,
+            &native_widget.size,
+        )))
     }
 
     fn create_generic_surface(
@@ -334,8 +376,8 @@ impl Device {
         surface: &mut Surface,
     ) -> Result<(), Error> {
         let egl_display = self.native_connection.egl_display;
-        let window = surface.0.destroy(&context.1, egl_display, context.0.id)?;
-        debug_assert!(window.is_none());
+        // The window is its toolkit's, not ours.
+        surface.0.destroy(&context.1, egl_display, context.0.id)?;
         Ok(())
     }
 
@@ -365,7 +407,8 @@ impl Device {
         surface: &mut Surface,
         size: Size2D<i32>,
     ) -> Result<(), Error> {
-        surface.0.size = size;
+        surface.0.resize(size);
+        self.window_resized(&surface.0);
         Ok(())
     }
 

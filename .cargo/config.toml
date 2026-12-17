@@ -67,6 +67,9 @@ CXX_x86_64_unknown_silica = { value = "../target/llvm-silica/bin/clang++", relat
 AR_x86_64_unknown_silica = { value = "../target/llvm-silica/bin/llvm-ar", relative = true }
 RANLIB_x86_64_unknown_silica = { value = "../target/llvm-silica/bin/llvm-ranlib", relative = true }
 CXXSTDLIB_x86_64_unknown_silica = "c++"
+# bindgen must parse headers with the compiler that builds them.
+LIBCLANG_PATH = { value = "../target/llvm-silica/lib", relative = true }
+CLANG_PATH = { value = "../target/llvm-silica/bin/clang", relative = true }
 SILICA_SYSROOT = { value = "../target/sysroot-x86_64-unknown-silica", relative = true }
 SILICA_GPU_DIST = { value = "../target/gpu-dist", relative = true }
 CMAKE_TOOLCHAIN_FILE_x86_64_unknown_silica = { value = "cmake/silica-x86_64-toolchain.cmake", relative = true }

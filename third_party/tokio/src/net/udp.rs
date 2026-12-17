@@ -2103,6 +2103,7 @@ impl UdpSocket {
         target_os = "illumos",
         target_os = "haiku",
         target_os = "wasi",
+        target_os = "silica",
     )))]
     #[cfg_attr(
         docsrs,
@@ -2133,6 +2134,7 @@ impl UdpSocket {
         target_os = "illumos",
         target_os = "haiku",
         target_os = "wasi",
+        target_os = "silica",
     )))]
     #[cfg_attr(
         docsrs,
@@ -2167,6 +2169,7 @@ impl UdpSocket {
         target_os = "illumos",
         target_os = "haiku",
         target_os = "wasi",
+        target_os = "silica",
     )))]
     #[cfg_attr(
         docsrs,
@@ -2197,6 +2200,7 @@ impl UdpSocket {
         target_os = "illumos",
         target_os = "haiku",
         target_os = "wasi",
+        target_os = "silica",
     )))]
     #[cfg_attr(
         docsrs,

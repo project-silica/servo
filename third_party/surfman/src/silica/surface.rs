@@ -6,7 +6,7 @@ use euclid::default::Size2D;
 use std::marker::PhantomData;
 use std::os::raw::c_void;
 
-/// An EGL-backed GPU surface on Silica (generic or widget-backed FBO).
+/// An EGL-backed GPU surface on Silica: a texture, or a window's images.
 #[derive(Debug)]
 pub struct Surface(pub(crate) EGLBackedSurface);
 
@@ -14,17 +14,15 @@ pub struct Surface(pub(crate) EGLBackedSurface);
 #[derive(Debug)]
 pub struct SurfaceTexture(pub(crate) EGLSurfaceTexture);
 
-/// Native Silica widget handle carrying surface dimensions and optional compositor handle.
+/// A window on Silica.
 #[derive(Clone, Debug)]
 pub struct NativeWidget {
-    /// Logical/backing size of the widget surface in pixels.
-    pub size: Size2D<i32>,
-    /// Optional raw Silica surface/buffer handle.
-    pub raw: *mut c_void,
+    /// Size of the window's picture in pixels.
+    pub(crate) size: Size2D<i32>,
+    /// The `silica_window_t` the window's toolkit provides.
+    pub(crate) window: *mut c_void,
 }
 
-unsafe impl Send for NativeWidget {}
-unsafe impl Sync for NativeWidget {}
 unsafe impl Send for Surface {}
 
 /// CPU view of pixel data for a locked surface.

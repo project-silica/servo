@@ -58,7 +58,7 @@ async fn test_refreshing_resource_sets_done_chan_the_appropriate_value() {
         // Ensure a resource was found, and refreshed.
         assert!(refreshed_response.is_some());
         match body {
-            ResponseBody::Receiving(_) => assert!(done_chan.is_some()),
+            ResponseBody::Receiving(_) | ResponseBody::Streamed => assert!(done_chan.is_some()),
             ResponseBody::Empty | ResponseBody::Done(_) => assert!(done_chan.is_none()),
         }
     }
@@ -348,4 +348,48 @@ async fn http_cache_do_not_evict_unfinished_requests() {
         .await;
     println!("cache {:?}", cache);
     assert!(result.is_some());
+}
+
+#[tokio::test]
+async fn http_cache_keeps_no_more_than_its_memory() {
+    servo_config::prefs::set(Preferences {
+        network_http_cache_size: 64,
+        ..Default::default()
+    });
+    let cache = HttpCache::new(HttpCacheAssignment::Private);
+    let response_of = |i: usize, body: ResponseBody| {
+        let url = ServoUrl::parse(&format!("https://www.servo.org/{i}")).unwrap();
+        let request = RequestBuilder::new(
+            None,
+            UrlWithBlobClaim::new(url.clone(), None),
+            Referrer::NoReferrer,
+        )
+        .pipeline_id(Some(TEST_PIPELINE_ID))
+        .origin(url.origin())
+        .build();
+        let timing = ResourceFetchTiming::new(ResourceTimingType::Navigation);
+        let mut response = Response::new(url, timing);
+        response
+            .headers
+            .insert(CACHE_CONTROL, HeaderValue::from_static("max-age=36000"));
+        *response.body.lock() = body;
+        (request, response)
+    };
+
+    // 32 bodies of 4 MiB, complete when they are stored: 128 MiB.
+    for i in 0..32 {
+        let (request, response) = response_of(i, ResponseBody::Done(vec![1; 4 << 20]));
+        cache.store(&request, &response).await;
+    }
+    assert!((1..=16).contains(&cache.len()), "{} kept", cache.len());
+
+    // One whose body was too large to be kept is of no use to a later request.
+    let (request, response) = response_of(100, ResponseBody::Streamed);
+    cache.store(&request, &response).await;
+    assert!(
+        cache
+            .construct_response(&request, &mut None)
+            .await
+            .is_none()
+    );
 }

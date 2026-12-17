@@ -1,27 +1,5 @@
 #include "GLSLANG/ShaderLang.h"
-#ifndef RUST_BINDGEN
 #include "common/utilities.h"
-#endif
-
-#ifdef RUST_BINDGEN
-using StrPairFunction = void (*)(void *, const char *, size_t, const char *, size_t);
-extern "C" {
-int GLSLangInitialize();
-int GLSLangFinalize();
-void GLSLangInitBuiltInResources(ShBuiltInResources *resources);
-const char *GLSLangGetBuiltInResourcesString(const ShHandle handle);
-ShHandle GLSLangConstructCompiler(unsigned int type, unsigned int spec, unsigned int output, const ShBuiltInResources *resources);
-void GLSLangDestructCompiler(ShHandle handle);
-int GLSLangCompile(const ShHandle handle, const char *const shaderStrings[], size_t numStrings, const ShCompileOptions &compileOptions);
-void GLSLangClearResults(const ShHandle handle);
-int GLSLangGetShaderVersion(const ShHandle handle);
-int GLSLangGetShaderOutputType(const ShHandle handle);
-const char *GLSLangGetInfoLog(const ShHandle handle);
-const char *GLSLangGetObjectCode(const ShHandle handle);
-void GLSLangIterUniformNameMapping(const ShHandle handle, StrPairFunction each, void *closure_each);
-int GLSLangGetNumUnpackedVaryingVectors(const ShHandle handle);
-}
-#else
 
 extern "C" int GLSLangInitialize()
 {
@@ -138,4 +116,3 @@ extern "C" int GLSLangGetNumUnpackedVaryingVectors(const ShHandle handle)
 
     return total_rows;
 }
-#endif

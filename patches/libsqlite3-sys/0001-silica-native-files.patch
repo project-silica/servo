@@ -1,0 +1,633 @@
+diff -ruN a/build.rs b/build.rs
+--- a/build.rs	2006-07-23 22:21:28.000000000 -0300
++++ b/build.rs	2026-12-17 05:08:08.899457570 -0300
+@@ -121,6 +121,7 @@
+         println!("cargo:include={}/{lib_name}", env!("CARGO_MANIFEST_DIR"));
+         println!("cargo:rerun-if-changed={lib_name}/sqlite3.c");
+         println!("cargo:rerun-if-changed=sqlite3/wasm32-wasi-vfs.c");
++        println!("cargo:rerun-if-changed=sqlite3/silica-vfs.c");
+         let mut cfg = cc::Build::new();
+         cfg.file(format!("{lib_name}/sqlite3.c"))
+             .flag("-DSQLITE_CORE")
+@@ -250,6 +251,12 @@
+         if !win_target() {
+             cfg.flag("-DHAVE_LOCALTIME_R");
+         }
++        if env::var("CARGO_CFG_TARGET_OS").is_ok_and(|v| v == "silica") {
++            cfg.flag("-DSQLITE_OS_OTHER=1")
++                .flag("-DSQLITE_MUTEX_PTHREADS=1")
++                .flag("-DSQLITE_TEMP_STORE=3")
++                .file("sqlite3/silica-vfs.c");
++        }
+         if env::var("TARGET").is_ok_and(|v| v.starts_with("wasm32-wasi")) {
+             cfg.flag("-USQLITE_THREADSAFE")
+                 .flag("-DSQLITE_THREADSAFE=0")
+diff -ruN a/sqlite3/silica-vfs.c b/sqlite3/silica-vfs.c
+--- a/sqlite3/silica-vfs.c	1969-12-31 21:00:00.000000000 -0300
++++ b/sqlite3/silica-vfs.c	2026-12-17 05:08:08.899457570 -0300
+@@ -0,0 +1,593 @@
++/*
++** SQLite on Silica.
++**
++** A directory's capability is one program's, so a database is too: the
++** connections to it are all in this program, and what they must agree on
++** (who reads, who writes, the write-ahead log's index) is kept here, in its
++** memory, once per file. No other program can come between them, and when
++** this one ends nothing of it is left behind to clean up.
++**
++** Temporary files are memory (SQLITE_TEMP_STORE=3): a program has no place to
++** write but the directories it was given.
++*/
++#include "sqlite3.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <pthread.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <time.h>
++#include <unistd.h>
++
++#define PATH_LIMIT 1024
++#define BLOCK 4096
++
++typedef struct Db Db;
++typedef struct File File;
++
++/* A file that has connections. */
++struct Db {
++  dev_t dev;
++  ino_t ino;
++  int connections;
++  int readers;       /* Connections that hold SHARED or more. */
++  File *writer;      /* The one that holds RESERVED or more. */
++  int indexes;       /* Connections that have the log's index mapped. */
++  int nRegion;
++  void **aRegion;    /* The index, in regions that do not move. */
++  int aReader[SQLITE_SHM_NLOCK]; /* Shared holders of each index lock, */
++  File *aHolder[SQLITE_SHM_NLOCK]; /* or the one exclusive holder. */
++  Db *next;
++};
++
++struct File {
++  sqlite3_file base;
++  Db *db;            /* NULL for a journal or log: only databases are shared. */
++  int fd;
++  int lock;
++  int lastErrno;
++  int persistWal;
++  int indexed;       /* Has the log's index mapped. */
++  int sharedMask;    /* Index locks this connection holds. */
++  int exclusiveMask;
++  char *removeOnClose;
++};
++
++/* Guards every Db and the fields of File that say what it holds. */
++static pthread_mutex_t dbLock = PTHREAD_MUTEX_INITIALIZER;
++static Db *dbs = 0;
++
++static int ioError(File *f, int code) {
++  f->lastErrno = errno;
++  return code;
++}
++
++/* ---- Files ------------------------------------------------------------- */
++
++static int silicaRead(sqlite3_file *file, void *buf, int n, sqlite3_int64 at) {
++  File *f = (File *)file;
++  char *p = buf;
++  while (n > 0) {
++    ssize_t got = pread(f->fd, p, (size_t)n, at);
++    if (got < 0) {
++      if (errno == EINTR) continue;
++      return ioError(f, SQLITE_IOERR_READ);
++    }
++    if (got == 0) {
++      memset(p, 0, (size_t)n);
++      return SQLITE_IOERR_SHORT_READ;
++    }
++    p += got;
++    at += got;
++    n -= (int)got;
++  }
++  return SQLITE_OK;
++}
++
++static int silicaWrite(sqlite3_file *file, const void *buf, int n, sqlite3_int64 at) {
++  File *f = (File *)file;
++  const char *p = buf;
++  while (n > 0) {
++    ssize_t put = pwrite(f->fd, p, (size_t)n, at);
++    if (put < 0 && errno == EINTR) continue;
++    if (put < 0 && errno != ENOSPC) return ioError(f, SQLITE_IOERR_WRITE);
++    if (put <= 0) return ioError(f, SQLITE_FULL);
++    p += put;
++    at += put;
++    n -= (int)put;
++  }
++  return SQLITE_OK;
++}
++
++static int silicaTruncate(sqlite3_file *file, sqlite3_int64 size) {
++  File *f = (File *)file;
++  return ftruncate(f->fd, size) ? ioError(f, SQLITE_IOERR_TRUNCATE) : SQLITE_OK;
++}
++
++static int silicaSync(sqlite3_file *file, int flags) {
++  File *f = (File *)file;
++  (void)flags;
++  return fsync(f->fd) ? ioError(f, SQLITE_IOERR_FSYNC) : SQLITE_OK;
++}
++
++static int silicaFileSize(sqlite3_file *file, sqlite3_int64 *size) {
++  File *f = (File *)file;
++  struct stat st;
++  if (fstat(f->fd, &st)) return ioError(f, SQLITE_IOERR_FSTAT);
++  *size = st.st_size;
++  return SQLITE_OK;
++}
++
++static int silicaSectorSize(sqlite3_file *file) {
++  (void)file;
++  return BLOCK;
++}
++
++/* The volume never changes a block in place, so a write that power cut short
++** harms nothing beside it. */
++static int silicaDeviceCharacteristics(sqlite3_file *file) {
++  (void)file;
++  return SQLITE_IOCAP_POWERSAFE_OVERWRITE;
++}
++
++static int silicaFileControl(sqlite3_file *file, int op, void *arg) {
++  File *f = (File *)file;
++  switch (op) {
++    case SQLITE_FCNTL_LOCKSTATE:
++      *(int *)arg = f->lock;
++      return SQLITE_OK;
++    case SQLITE_FCNTL_LAST_ERRNO:
++      *(int *)arg = f->lastErrno;
++      return SQLITE_OK;
++    case SQLITE_FCNTL_PERSIST_WAL:
++      if (*(int *)arg < 0) {
++        *(int *)arg = f->persistWal;
++      } else {
++        f->persistWal = *(int *)arg != 0;
++      }
++      return SQLITE_OK;
++    case SQLITE_FCNTL_POWERSAFE_OVERWRITE:
++      *(int *)arg = 1;
++      return SQLITE_OK;
++    case SQLITE_FCNTL_VFSNAME:
++      *(char **)arg = sqlite3_mprintf("silica");
++      return SQLITE_OK;
++    case SQLITE_FCNTL_HAS_MOVED: {
++      struct stat st;
++      *(int *)arg = fstat(f->fd, &st) != 0;
++      return SQLITE_OK;
++    }
++    default:
++      return SQLITE_NOTFOUND;
++  }
++}
++
++/* ---- Who reads and who writes ------------------------------------------ */
++
++static int silicaLock(sqlite3_file *file, int want) {
++  File *f = (File *)file;
++  Db *db = f->db;
++  int rc = SQLITE_OK;
++  if (f->lock >= want) return SQLITE_OK;
++  if (!db) {
++    f->lock = want;
++    return SQLITE_OK;
++  }
++  pthread_mutex_lock(&dbLock);
++  if (want == SQLITE_LOCK_SHARED) {
++    /* A writer that waits for the readers to end lets no new ones in. */
++    if (db->writer && db->writer->lock >= SQLITE_LOCK_PENDING) {
++      rc = SQLITE_BUSY;
++    } else {
++      db->readers++;
++      f->lock = SQLITE_LOCK_SHARED;
++    }
++  } else if (db->writer && db->writer != f) {
++    rc = SQLITE_BUSY;
++  } else {
++    db->writer = f;
++    if (want == SQLITE_LOCK_EXCLUSIVE && db->readers > 1) {
++      f->lock = SQLITE_LOCK_PENDING;
++      rc = SQLITE_BUSY;
++    } else {
++      f->lock = want;
++    }
++  }
++  pthread_mutex_unlock(&dbLock);
++  return rc;
++}
++
++static int silicaUnlock(sqlite3_file *file, int keep) {
++  File *f = (File *)file;
++  Db *db = f->db;
++  if (f->lock <= keep) return SQLITE_OK;
++  if (!db) {
++    f->lock = keep;
++    return SQLITE_OK;
++  }
++  pthread_mutex_lock(&dbLock);
++  if (db->writer == f) db->writer = 0;
++  if (keep == SQLITE_LOCK_NONE) db->readers--;
++  f->lock = keep;
++  pthread_mutex_unlock(&dbLock);
++  return SQLITE_OK;
++}
++
++static int silicaCheckReservedLock(sqlite3_file *file, int *reserved) {
++  File *f = (File *)file;
++  pthread_mutex_lock(&dbLock);
++  *reserved = f->db && f->db->writer;
++  pthread_mutex_unlock(&dbLock);
++  return SQLITE_OK;
++}
++
++/* ---- The write-ahead log's index --------------------------------------- */
++
++static int silicaShmMap(sqlite3_file *file, int region, int size, int extend, void volatile **out) {
++  File *f = (File *)file;
++  Db *db = f->db;
++  int rc = SQLITE_OK;
++  *out = 0;
++  if (!db) return SQLITE_IOERR_SHMMAP;
++  pthread_mutex_lock(&dbLock);
++  if (!f->indexed) {
++    f->indexed = 1;
++    db->indexes++;
++  }
++  if (region >= db->nRegion && extend) {
++    void **grown = realloc(db->aRegion, sizeof(void *) * (size_t)(region + 1));
++    if (!grown) {
++      rc = SQLITE_IOERR_NOMEM;
++    } else {
++      db->aRegion = grown;
++      while (db->nRegion <= region) {
++        void *memory = calloc(1, (size_t)size);
++        if (!memory) {
++          rc = SQLITE_IOERR_NOMEM;
++          break;
++        }
++        db->aRegion[db->nRegion++] = memory;
++      }
++    }
++  }
++  if (region < db->nRegion) *out = db->aRegion[region];
++  pthread_mutex_unlock(&dbLock);
++  return rc;
++}
++
++static int silicaShmLock(sqlite3_file *file, int first, int n, int flags) {
++  File *f = (File *)file;
++  Db *db = f->db;
++  int mask = ((1 << n) - 1) << first;
++  int rc = SQLITE_OK;
++  int i;
++  if (!db) return SQLITE_IOERR_SHMLOCK;
++  pthread_mutex_lock(&dbLock);
++  if (flags & SQLITE_SHM_UNLOCK) {
++    for (i = first; i < first + n; i++) {
++      if (f->sharedMask & (1 << i)) db->aReader[i]--;
++      if (f->exclusiveMask & (1 << i)) db->aHolder[i] = 0;
++    }
++    f->sharedMask &= ~mask;
++    f->exclusiveMask &= ~mask;
++  } else if (flags & SQLITE_SHM_SHARED) {
++    if (!(f->sharedMask & mask)) {
++      if (db->aHolder[first]) {
++        rc = SQLITE_BUSY;
++      } else {
++        db->aReader[first]++;
++        f->sharedMask |= mask;
++      }
++    }
++  } else {
++    for (i = first; i < first + n; i++) {
++      if (db->aReader[i] || (db->aHolder[i] && db->aHolder[i] != f)) rc = SQLITE_BUSY;
++    }
++    if (rc == SQLITE_OK) {
++      for (i = first; i < first + n; i++) db->aHolder[i] = f;
++      f->exclusiveMask |= mask;
++    }
++  }
++  pthread_mutex_unlock(&dbLock);
++  return rc;
++}
++
++/* Everything written before is seen by who passes here after. */
++static void silicaShmBarrier(sqlite3_file *file) {
++  (void)file;
++  __atomic_thread_fence(__ATOMIC_SEQ_CST);
++  pthread_mutex_lock(&dbLock);
++  pthread_mutex_unlock(&dbLock);
++}
++
++/* The caller holds dbLock. */
++static void dropIndex(File *f) {
++  Db *db = f->db;
++  int i;
++  if (!f->indexed) return;
++  for (i = 0; i < SQLITE_SHM_NLOCK; i++) {
++    if (f->sharedMask & (1 << i)) db->aReader[i]--;
++    if (f->exclusiveMask & (1 << i)) db->aHolder[i] = 0;
++  }
++  f->sharedMask = f->exclusiveMask = 0;
++  f->indexed = 0;
++  if (--db->indexes == 0) {
++    while (db->nRegion > 0) free(db->aRegion[--db->nRegion]);
++    free(db->aRegion);
++    db->aRegion = 0;
++  }
++}
++
++static int silicaShmUnmap(sqlite3_file *file, int deleteFlag) {
++  File *f = (File *)file;
++  (void)deleteFlag;
++  if (f->db) {
++    pthread_mutex_lock(&dbLock);
++    dropIndex(f);
++    pthread_mutex_unlock(&dbLock);
++  }
++  return SQLITE_OK;
++}
++
++/* ---- Opening and closing ------------------------------------------------ */
++
++static int silicaClose(sqlite3_file *file) {
++  File *f = (File *)file;
++  int rc = SQLITE_OK;
++  if (f->db) {
++    Db *db = f->db;
++    silicaUnlock(file, SQLITE_LOCK_NONE);
++    pthread_mutex_lock(&dbLock);
++    dropIndex(f);
++    if (--db->connections == 0) {
++      Db **at = &dbs;
++      while (*at != db) at = &(*at)->next;
++      *at = db->next;
++      free(db);
++    }
++    pthread_mutex_unlock(&dbLock);
++    f->db = 0;
++  }
++  if (close(f->fd)) rc = ioError(f, SQLITE_IOERR_CLOSE);
++  if (f->removeOnClose) {
++    unlink(f->removeOnClose);
++    sqlite3_free(f->removeOnClose);
++  }
++  memset(f, 0, sizeof(*f));
++  return rc;
++}
++
++/* A map of a file is a copy of it here, so there is nothing to gain from
++** xFetch: version 2 has none. */
++static const sqlite3_io_methods silicaMethods = {
++  2,
++  silicaClose,
++  silicaRead,
++  silicaWrite,
++  silicaTruncate,
++  silicaSync,
++  silicaFileSize,
++  silicaLock,
++  silicaUnlock,
++  silicaCheckReservedLock,
++  silicaFileControl,
++  silicaSectorSize,
++  silicaDeviceCharacteristics,
++  silicaShmMap,
++  silicaShmLock,
++  silicaShmBarrier,
++  silicaShmUnmap,
++  0,
++  0,
++};
++
++/* The shared state of the database open at `f`, made with its first
++** connection. */
++static int joinDb(File *f) {
++  struct stat st;
++  Db *db;
++  int rc = SQLITE_OK;
++  if (fstat(f->fd, &st)) return ioError(f, SQLITE_IOERR_FSTAT);
++  pthread_mutex_lock(&dbLock);
++  for (db = dbs; db && (db->dev != st.st_dev || db->ino != st.st_ino); db = db->next) {
++  }
++  if (!db && (db = calloc(1, sizeof(*db))) != 0) {
++    db->dev = st.st_dev;
++    db->ino = st.st_ino;
++    db->next = dbs;
++    dbs = db;
++  }
++  if (db) {
++    db->connections++;
++    f->db = db;
++  } else {
++    rc = SQLITE_IOERR_NOMEM;
++  }
++  pthread_mutex_unlock(&dbLock);
++  return rc;
++}
++
++static int silicaOpen(sqlite3_vfs *vfs, sqlite3_filename name, sqlite3_file *file, int flags, int *outFlags) {
++  File *f = (File *)file;
++  int mode = O_CLOEXEC;
++  (void)vfs;
++  memset(f, 0, sizeof(*f));
++  if (!name) return SQLITE_CANTOPEN_NOTEMPDIR;
++  if (flags & SQLITE_OPEN_CREATE) mode |= O_CREAT;
++  if (flags & SQLITE_OPEN_EXCLUSIVE) mode |= O_EXCL;
++  f->fd = open(name, mode | ((flags & SQLITE_OPEN_READWRITE) ? O_RDWR : O_RDONLY), 0644);
++  if (f->fd < 0 && (flags & SQLITE_OPEN_READWRITE) && (errno == EACCES || errno == EROFS || errno == EPERM)) {
++    flags &= ~(SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
++    flags |= SQLITE_OPEN_READONLY;
++    f->fd = open(name, O_RDONLY | O_CLOEXEC);
++  }
++  if (f->fd < 0) return ioError(f, SQLITE_CANTOPEN);
++  if (flags & SQLITE_OPEN_MAIN_DB) {
++    int rc = joinDb(f);
++    if (rc != SQLITE_OK) {
++      close(f->fd);
++      return rc;
++    }
++  }
++  if (flags & SQLITE_OPEN_DELETEONCLOSE) {
++    f->removeOnClose = sqlite3_mprintf("%s", name);
++    if (!f->removeOnClose) {
++      close(f->fd);
++      unlink(name);
++      return SQLITE_NOMEM;
++    }
++  }
++  if (outFlags) *outFlags = flags;
++  f->base.pMethods = &silicaMethods;
++  return SQLITE_OK;
++}
++
++/* With `sync`, the file is gone for good when this returns. */
++static int silicaDelete(sqlite3_vfs *vfs, const char *name, int sync) {
++  (void)vfs;
++  if (unlink(name)) return errno == ENOENT ? SQLITE_IOERR_DELETE_NOENT : SQLITE_IOERR_DELETE;
++  if (sync) {
++    const char *slash = strrchr(name, '/');
++    size_t n = slash ? (size_t)(slash - name) : 0;
++    char dir[PATH_LIMIT];
++    int fd, rc;
++    if (n >= sizeof(dir)) return SQLITE_IOERR_DIR_FSYNC;
++    memcpy(dir, name, n);
++    dir[n] = 0;
++    fd = open(n ? dir : slash ? "/" : ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++    if (fd < 0) return SQLITE_IOERR_DIR_FSYNC;
++    rc = fsync(fd);
++    close(fd);
++    if (rc) return SQLITE_IOERR_DIR_FSYNC;
++  }
++  return SQLITE_OK;
++}
++
++/* An empty file is no journal: SQLite asks whether there is something in it. */
++static int silicaAccess(sqlite3_vfs *vfs, const char *name, int flags, int *out) {
++  struct stat st;
++  (void)vfs;
++  if (flags == SQLITE_ACCESS_EXISTS) {
++    *out = stat(name, &st) == 0 && (!S_ISREG(st.st_mode) || st.st_size > 0);
++  } else {
++    *out = access(name, W_OK | R_OK) == 0;
++  }
++  return SQLITE_OK;
++}
++
++static int silicaFullPathname(sqlite3_vfs *vfs, const char *name, int n, char *out) {
++  (void)vfs;
++  if (name[0] == '/') {
++    sqlite3_snprintf(n, out, "%s", name);
++  } else {
++    char cwd[PATH_LIMIT];
++    size_t len;
++    if (!getcwd(cwd, sizeof(cwd))) return SQLITE_CANTOPEN;
++    len = strlen(cwd);
++    sqlite3_snprintf(n, out, "%s%s%s", cwd, len && cwd[len - 1] == '/' ? "" : "/", name);
++  }
++  return strlen(out) + 1 < (size_t)n ? SQLITE_OK : SQLITE_CANTOPEN;
++}
++
++/* ---- Extensions: a program runs the code it was installed with ---------- */
++
++static void *silicaDlOpen(sqlite3_vfs *vfs, const char *name) {
++  (void)vfs;
++  (void)name;
++  return 0;
++}
++
++static void silicaDlError(sqlite3_vfs *vfs, int n, char *out) {
++  (void)vfs;
++  sqlite3_snprintf(n, out, "extensions are not loaded from files");
++}
++
++static void (*silicaDlSym(sqlite3_vfs *vfs, void *lib, const char *symbol))(void) {
++  (void)vfs;
++  (void)lib;
++  (void)symbol;
++  return 0;
++}
++
++static void silicaDlClose(sqlite3_vfs *vfs, void *lib) {
++  (void)vfs;
++  (void)lib;
++}
++
++/* ---- Chance and time ---------------------------------------------------- */
++
++static int silicaRandomness(sqlite3_vfs *vfs, int n, char *out) {
++  int done = 0;
++  (void)vfs;
++  while (done < n) {
++    int part = n - done < 256 ? n - done : 256;
++    if (getentropy(out + done, (size_t)part)) break;
++    done += part;
++  }
++  return done;
++}
++
++static int silicaSleep(sqlite3_vfs *vfs, int us) {
++  struct timespec t = {us / 1000000, (us % 1000000) * 1000L};
++  (void)vfs;
++  nanosleep(&t, 0);
++  return us;
++}
++
++static int silicaCurrentTimeInt64(sqlite3_vfs *vfs, sqlite3_int64 *out) {
++  struct timespec t;
++  (void)vfs;
++  if (clock_gettime(CLOCK_REALTIME, &t)) return SQLITE_ERROR;
++  /* Milliseconds since noon, 24 November 4714 BC. */
++  *out = 210866760000000LL + (sqlite3_int64)t.tv_sec * 1000 + t.tv_nsec / 1000000;
++  return SQLITE_OK;
++}
++
++static int silicaCurrentTime(sqlite3_vfs *vfs, double *out) {
++  sqlite3_int64 ms = 0;
++  int rc = silicaCurrentTimeInt64(vfs, &ms);
++  *out = (double)ms / 86400000.0;
++  return rc;
++}
++
++static int silicaGetLastError(sqlite3_vfs *vfs, int n, char *out) {
++  (void)vfs;
++  (void)n;
++  (void)out;
++  return errno;
++}
++
++static sqlite3_vfs silicaVfs = {
++  2,
++  sizeof(File),
++  PATH_LIMIT,
++  0,
++  "silica",
++  0,
++  silicaOpen,
++  silicaDelete,
++  silicaAccess,
++  silicaFullPathname,
++  silicaDlOpen,
++  silicaDlError,
++  silicaDlSym,
++  silicaDlClose,
++  silicaRandomness,
++  silicaSleep,
++  silicaCurrentTime,
++  silicaGetLastError,
++  silicaCurrentTimeInt64,
++  0,
++  0,
++  0,
++};
++
++int sqlite3_os_init(void) {
++  return sqlite3_vfs_register(&silicaVfs, 1);
++}
++
++int sqlite3_os_end(void) {
++  return SQLITE_OK;
++}
+diff -ruN a/sqlite3/sqlite3.c b/sqlite3/sqlite3.c
+--- a/sqlite3/sqlite3.c	2006-07-23 22:21:28.000000000 -0300
++++ b/sqlite3/sqlite3.c	2026-12-17 05:08:08.899457570 -0300
+@@ -17978,7 +17978,7 @@
+ #if !SQLITE_THREADSAFE
+ # define SQLITE_MUTEX_OMIT
+ #endif
+-#if SQLITE_THREADSAFE && !defined(SQLITE_MUTEX_NOOP)
++#if SQLITE_THREADSAFE && !defined(SQLITE_MUTEX_NOOP) && !defined(SQLITE_MUTEX_PTHREADS)
+ #  if SQLITE_OS_UNIX
+ #    define SQLITE_MUTEX_PTHREADS
+ #  elif SQLITE_OS_WIN

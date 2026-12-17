@@ -107,20 +107,6 @@ pub mod wasi {
     pub use crate::sys::SourceFd;
 }
 
-#[cfg(all(target_os = "silica", feature = "os-ext"))]
-#[cfg_attr(docsrs, doc(cfg(all(target_os = "silica", feature = "os-ext"))))]
-pub mod silica {
-    //! Silica-only extensions.
-
-    pub mod pipe {
-        //! Silica pipe.
-
-        pub use crate::sys::pipe::{new, Receiver, Sender};
-    }
-
-    pub use crate::sys::SourceFd;
-}
-
 #[cfg(all(windows, feature = "os-ext"))]
 #[cfg_attr(docsrs, doc(cfg(all(windows, feature = "os-ext"))))]
 pub mod windows {

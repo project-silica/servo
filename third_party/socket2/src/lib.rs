@@ -177,9 +177,10 @@ mod socket;
 mod sockref;
 
 #[cfg_attr(
-    any(unix, target_os = "silica", all(target_os = "wasi", not(target_env = "p1"))),
+    any(unix, all(target_os = "wasi", not(target_env = "p1"))),
     path = "sys/unix.rs"
 )]
+#[cfg_attr(target_os = "silica", path = "sys/silica.rs")]
 #[cfg_attr(windows, path = "sys/windows.rs")]
 mod sys;
 
@@ -226,6 +227,7 @@ impl Domain {
 
     /// Domain for Unix socket communication, corresponding to `AF_UNIX`.
     #[cfg(not(target_os = "wasi"))]
+    #[cfg(not(target_os = "silica"))]
     pub const UNIX: Domain = Domain(sys::AF_UNIX);
 
     /// Returns the correct domain for `address`.
@@ -283,6 +285,7 @@ impl Type {
         feature = "all",
         not(any(target_os = "espidf", target_os = "wasi", target_os = "horizon"))
     ))]
+    #[cfg(not(target_os = "silica"))]
     pub const SEQPACKET: Type = Type(sys::SOCK_SEQPACKET);
 
     /// Type corresponding to `SOCK_RAW`.
@@ -295,6 +298,7 @@ impl Type {
             target_os = "horizon"
         ))
     ))]
+    #[cfg(not(target_os = "silica"))]
     pub const RAW: Type = Type(sys::SOCK_RAW);
 }
 
@@ -323,10 +327,12 @@ pub struct Protocol(c_int);
 impl Protocol {
     /// Protocol corresponding to `ICMPv4`.
     #[cfg(not(target_os = "wasi"))]
+    #[cfg(not(target_os = "silica"))]
     pub const ICMPV4: Protocol = Protocol(sys::IPPROTO_ICMP);
 
     /// Protocol corresponding to `ICMPv6`.
     #[cfg(not(target_os = "wasi"))]
+    #[cfg(not(target_os = "silica"))]
     pub const ICMPV6: Protocol = Protocol(sys::IPPROTO_ICMPV6);
 
     /// Protocol corresponding to `TCP`.

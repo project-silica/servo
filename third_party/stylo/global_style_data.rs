@@ -16,6 +16,7 @@ use std::os::unix::thread::{JoinHandleExt, RawPthread};
 #[cfg(windows)]
 use std::os::windows::{io::AsRawHandle, prelude::RawHandle};
 use std::{io, sync::LazyLock, thread};
+#[cfg(not(target_os = "silica"))]
 use thin_vec::ThinVec;
 
 /// Platform-specific handle to a thread.
@@ -27,16 +28,16 @@ pub type PlatformThreadHandle = RawHandle;
 
 /// A noop thread join handle for wasm
 /// The usize field is a dummy field to make this type non-zero sized so as not to confuse FFI
-#[cfg(all(any(target_arch = "wasm32", target_os = "silica"), not(feature = "gecko")))]
+#[cfg(all(target_arch = "wasm32", not(feature = "gecko")))]
 pub struct DummyThreadHandle;
-#[cfg(all(any(target_arch = "wasm32", target_os = "silica"), not(feature = "gecko")))]
+#[cfg(all(target_arch = "wasm32", not(feature = "gecko")))]
 impl DummyThreadHandle {
-    /// A noop thread join method for wasm/silica
+    /// A noop thread join method for wasm
     pub fn join(&self) {
         // Do nothing
     }
 }
-#[cfg(all(any(target_arch = "wasm32", target_os = "silica"), not(feature = "gecko")))]
+#[cfg(all(target_arch = "wasm32", not(feature = "gecko")))]
 /// Platform-specific handle to a thread.
 pub type PlatformThreadHandle = DummyThreadHandle;
 
@@ -132,7 +133,9 @@ impl StyleThreadPool {
         self.style_thread_pool.read()
     }
 
-    /// Returns a list of the pool's platform-specific thread handles.
+    /// Returns a list of the pool's platform-specific thread handles. A thread of
+    /// Silica's is known to others by a capability, which is not given out.
+    #[cfg(not(target_os = "silica"))]
     pub fn get_thread_handles(handles: &mut ThinVec<PlatformThreadHandle>) {
         // Force the lazy initialization of STYLE_THREAD_POOL so that the threads get spawned and
         // their join handles are added to STYLE_THREAD_JOIN_HANDLES.
@@ -143,7 +146,7 @@ impl StyleThreadPool {
             let handle = join_handle.as_pthread_t();
             #[cfg(windows)]
             let handle = join_handle.as_raw_handle();
-            #[cfg(all(any(target_arch = "wasm32", target_os = "silica"), not(feature = "gecko")))]
+            #[cfg(all(target_arch = "wasm32", not(feature = "gecko")))]
             let handle = {
                 let _ = join_handle;
                 DummyThreadHandle

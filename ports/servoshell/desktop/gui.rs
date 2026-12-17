@@ -7,14 +7,16 @@ use std::collections::{HashMap, HashSet};
     target_os = "windows",
     target_os = "linux",
     target_os = "freebsd",
-    target_os = "macos"
+    target_os = "macos",
+    target_os = "silica"
 ))]
 use std::fs;
 #[cfg(any(
     target_os = "windows",
     target_os = "linux",
     target_os = "freebsd",
-    target_os = "macos"
+    target_os = "macos",
+    target_os = "silica"
 ))]
 use std::path::Path;
 use std::rc::Rc;
@@ -32,7 +34,8 @@ use egui::{
     target_os = "windows",
     target_os = "linux",
     target_os = "freebsd",
-    target_os = "macos"
+    target_os = "macos",
+    target_os = "silica"
 ))]
 use egui::{FontData, FontFamily};
 use egui_glow::{CallbackFn, EguiGlow};
@@ -42,7 +45,8 @@ use euclid::{Length, Point2D, Rect, Scale, Size2D};
     target_os = "windows",
     target_os = "linux",
     target_os = "freebsd",
-    target_os = "macos"
+    target_os = "macos",
+    target_os = "silica"
 ))]
 use log::info;
 use log::warn;
@@ -80,6 +84,10 @@ pub struct Gui {
     /// Whether the location has been edited by the user without clicking Go.
     location_dirty: bool,
 
+    /// The URL that was shown when the user asked to go to the edited location. Another one means
+    /// that the navigation happened, however fast.
+    location_left: Option<String>,
+
     /// The [`LoadStatus`] of the active `WebView`.
     load_status: LoadStatus,
 
@@ -113,6 +121,9 @@ pub struct Gui {
     /// focus, so that application focus can be re-set to the [`WebViewWidget`] once the application
     /// regains system focus.
     webview_widget_focused: bool,
+
+    /// Whether the address bar takes keyboard focus during the next call to [`Self::update`].
+    location_focus_requested: bool,
 }
 
 fn truncate_with_ellipsis(input: &str, max_length: usize) -> String {
@@ -128,7 +139,8 @@ fn truncate_with_ellipsis(input: &str, max_length: usize) -> String {
     target_os = "windows",
     target_os = "linux",
     target_os = "freebsd",
-    target_os = "macos"
+    target_os = "macos",
+    target_os = "silica"
 ))]
 fn load_cjk_fonts(font_candidates: &[(&str, &str)]) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
@@ -225,6 +237,22 @@ fn configure_fonts() -> FontDefinitions {
     ])
 }
 
+/// The system's font package, which the manifest asks for (`fonts:ro`).
+#[cfg(target_os = "silica")]
+fn configure_fonts() -> FontDefinitions {
+    load_cjk_fonts(&[
+        ("/fonts/NotoSans-Regular.ttf", "Noto Sans"),
+        ("/fonts/NotoSansArabic-Regular.ttf", "Noto Sans Arabic"),
+        ("/fonts/NotoSansHebrew-Regular.ttf", "Noto Sans Hebrew"),
+        (
+            "/fonts/NotoSansDevanagari-Regular.ttf",
+            "Noto Sans Devanagari",
+        ),
+        ("/fonts/NotoSansThai-Regular.ttf", "Noto Sans Thai"),
+        ("/fonts/NotoSansCJK-Regular.ttc", "Noto Sans CJK"),
+    ])
+}
+
 impl Drop for Gui {
     fn drop(&mut self) {
         self.rendering_context
@@ -282,6 +310,7 @@ impl Gui {
             toolbar_height: Default::default(),
             location: initial_url.to_string(),
             location_dirty: false,
+            location_left: None,
             load_status: LoadStatus::Complete,
             status_text: None,
             tooltip: None,
@@ -291,7 +320,14 @@ impl Gui {
             sent_webview_accesskit_trees: Default::default(),
             pending_accesskit_updates: vec![],
             webview_widget_focused: false,
+            location_focus_requested: false,
         }
+    }
+
+    /// Move keyboard focus from the [`WebViewWidget`] to the address bar.
+    pub(crate) fn focus_location(&mut self) {
+        self.webview_widget_focused = false;
+        self.location_focus_requested = true;
     }
 
     /// See [`webview_widget_focused`](#structfield.webview_widget_focused)
@@ -433,6 +469,8 @@ impl Gui {
             toolbar_height,
             location,
             location_dirty,
+            location_left,
+            location_focus_requested,
             favicon_textures,
             ..
         } = self;
@@ -541,9 +579,10 @@ impl Gui {
 
                                     if location_field.changed() {
                                         *location_dirty = true;
+                                        *location_left = None;
                                     }
                                     // Handle adddress bar shortcut.
-                                    if ui.input(|i| {
+                                    if std::mem::take(location_focus_requested) || ui.input(|i| {
                                         if cfg!(target_os = "macos") {
                                             i.clone().consume_key(Modifiers::COMMAND, Key::L)
                                         } else {
@@ -570,6 +609,13 @@ impl Gui {
                                     if location_field.lost_focus() &&
                                         ui.input(|i| i.clone().key_pressed(Key::Enter))
                                     {
+                                        *location_left = Some(
+                                            window
+                                                .active_webview()
+                                                .and_then(|webview| webview.url())
+                                                .map(|url| url.to_string())
+                                                .unwrap_or_default(),
+                                        );
                                         window.queue_user_interface_command(
                                             UserInterfaceCommand::Go(location.clone()),
                                         );
@@ -777,14 +823,19 @@ impl Gui {
     /// Updates the location field from the given [`RunningAppState`], unless the user has started
     /// editing it without clicking Go, returning true iff it has changed (needing an egui update).
     fn update_location_in_toolbar(&mut self, window: &ServoShellWindow) -> bool {
-        // User edited without clicking Go?
-        if self.location_dirty {
-            return false;
-        }
-
         let current_url_string = window
             .active_webview()
             .and_then(|webview| Some(webview.url()?.to_string()));
+
+        // User edited without clicking Go, or is not there yet?
+        if self.location_dirty {
+            if self.location_left.is_none() || self.location_left == current_url_string {
+                return false;
+            }
+            self.location_dirty = false;
+            self.location_left = None;
+        }
+
         match current_url_string {
             Some(location) if location != self.location => {
                 self.location = location;

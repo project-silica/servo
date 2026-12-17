@@ -10,6 +10,12 @@ use crate::panic_hook;
 use crate::prefs::{ArgumentParsingResult, parse_command_line_arguments};
 
 pub fn main() {
+    // SAFETY: nothing has started a thread yet.
+    #[cfg(target_os = "silica")]
+    unsafe {
+        crate::prefs::use_temporary_directory()
+    };
+
     crate::crash_handler::install();
     crate::init_crypto();
 
@@ -39,6 +45,9 @@ pub fn main() {
             std::process::exit(1);
         },
     };
+
+    #[cfg(target_os = "silica")]
+    crate::prefs::clear_temporary_directory();
 
     crate::init_tracing(servoshell_preferences.tracing_filter.as_deref());
 

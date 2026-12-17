@@ -106,7 +106,6 @@ pub(crate) fn accept(listener: &net::TcpListener) -> io::Result<(net::TcpStream,
         target_os = "nto",
         target_os = "wasi",
         target_os = "horizon",
-        target_os = "silica",
         all(target_arch = "x86", target_os = "android"),
     ))]
     let stream = {
@@ -135,7 +134,6 @@ pub(crate) fn accept(listener: &net::TcpListener) -> io::Result<(net::TcpStream,
                 target_os = "hermit",
                 target_os = "nto",
                 target_os = "wasi",
-                target_os = "silica",
             ))]
             syscall!(fcntl(s.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK))?;
 

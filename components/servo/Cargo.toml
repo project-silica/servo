@@ -203,10 +203,10 @@ webxr-api = { workspace = true, optional = true }
 [target.'cfg(not(target_env = "ohos"))'.dependencies]
 servo-default-resources = { workspace = true, optional = true }
 
-[target.'cfg(any(target_os = "android", target_env = "ohos", target_os = "silica"))'.dependencies]
+[target.'cfg(any(target_os = "android", target_env = "ohos"))'.dependencies]
 webxr = { workspace = true, optional = true }
 
-[target.'cfg(not(any(target_os = "android", target_env = "ohos", target_os = "silica")))'.dependencies]
+[target.'cfg(not(any(target_os = "android", target_env = "ohos")))'.dependencies]
 arboard = { workspace = true, optional = true }
 gstreamer = { workspace = true, optional = true }
 servo-media-gstreamer = { workspace = true, optional = true }
@@ -224,11 +224,11 @@ zbus = { workspace = true, optional = true }
 futures = { workspace = true, features = ["async-await", "std"], optional = true }
 
 [target.'cfg(target_env = "ohos")'.dependencies]
+ohos-pasteboard = { workspace = true, optional = true }
 servo-media-ohos = { workspace = true }
 
 [target.'cfg(target_os = "silica")'.dependencies]
 servo-media-silica = { workspace = true }
-ohos-pasteboard = { workspace = true, optional = true }
 
 [dev-dependencies]
 accesskit_consumer = { workspace = true }

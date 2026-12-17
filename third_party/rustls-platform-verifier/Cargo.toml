@@ -116,7 +116,7 @@ version = "0.103"
 default-features = false
 package = "rustls-webpki"
 
-[target.'cfg(any(target_arch = "wasm32", target_os = "silica"))'.dependencies.webpki-root-certs]
+[target.'cfg(target_arch = "wasm32")'.dependencies.webpki-root-certs]
 version = "1"
 
 [target.'cfg(target_os = "android")'.dependencies.android_logger]

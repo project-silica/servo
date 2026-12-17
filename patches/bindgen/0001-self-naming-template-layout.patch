@@ -1,0 +1,99 @@
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -20,6 +20,7 @@
+ use std::cmp;
+ use std::io;
+ use std::mem;
++use std::ptr;
+ 
+ /// The kind of compound type.
+ #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+@@ -1118,6 +1119,13 @@
+             return None;
+         }
+ 
++        // `template <class T, class... Ts> union U { T a; U<Ts...> b; };` holds
++        // itself only until it is instantiated, so that member has no layout.
++        if ctx.unions_in_layout.borrow().iter().any(|&u| ptr::eq(u, self)) {
++            return None;
++        }
++        ctx.unions_in_layout.borrow_mut().push(self);
++
+         let mut max_size = 0;
+         // Don't allow align(0)
+         let mut max_align = 1;
+@@ -1126,6 +1134,8 @@
+             max_align = cmp::max(max_align, layout.align);
+         });
+ 
++        ctx.unions_in_layout.borrow_mut().pop();
++
+         Some(Layout::new(max_size, max_align))
+     }
+ 
+@@ -1696,9 +1706,8 @@
+     pub(crate) fn compute_bitfield_units(
+         &mut self,
+         ctx: &BindgenContext,
+-        layout: Option<&Layout>,
++        packed: bool,
+     ) {
+-        let packed = self.is_packed(ctx, layout);
+         self.fields.compute_bitfield_units(ctx, packed);
+     }
+ 
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -7,6 +7,7 @@
+     HasVtableAnalysis, HasVtableResult, SizednessAnalysis, SizednessResult,
+     UsedTemplateParameters,
+ };
++use super::comp::CompInfo;
+ use super::derive::{
+     CanDerive, CanDeriveCopy, CanDeriveDebug, CanDeriveDefault, CanDeriveEq,
+     CanDeriveHash, CanDeriveOrd, CanDerivePartialEq, CanDerivePartialOrd,
+@@ -418,6 +419,10 @@
+     /// bitfield allocation units computed. Drained in `compute_bitfield_units`.
+     need_bitfield_allocation: Vec<ItemId>,
+ 
++    /// The unions whose layout is being computed from their members, innermost
++    /// last. Finding one here again means the template names itself by value.
++    pub(crate) unions_in_layout: RefCell<Vec<*const CompInfo>>,
++
+     /// The set of enums that are defined by a pair of `enum` and `typedef`,
+     /// which is legal in C (but not C++).
+     ///
+@@ -602,6 +607,7 @@
+             codegen_items: None,
+             used_template_parameters: None,
+             need_bitfield_allocation: Default::default(),
++            unions_in_layout: Default::default(),
+             enum_typedef_combos: None,
+             cannot_derive_debug: None,
+             cannot_derive_default: None,
+@@ -1003,12 +1009,21 @@
+         let need_bitfield_allocation =
+             mem::take(&mut self.need_bitfield_allocation);
+         for id in need_bitfield_allocation {
++            // Layouts come first: a template can name itself in its own members,
++            // and an item cannot be resolved while it is loaned.
++            let ty = self.resolve_item(id).expect_type();
++            let layout = ty.layout(self);
++            let TypeKind::Comp(ref comp) = *ty.kind() else {
++                unreachable!("only compound types hold bitfields")
++            };
++            let packed = comp.is_packed(self, layout.as_ref());
+             self.with_loaned_item(id, |ctx, item| {
+-                let ty = item.kind_mut().as_type_mut().unwrap();
+-                let layout = ty.layout(ctx);
+-                ty.as_comp_mut()
++                item.kind_mut()
++                    .as_type_mut()
++                    .unwrap()
++                    .as_comp_mut()
+                     .unwrap()
+-                    .compute_bitfield_units(ctx, layout.as_ref());
++                    .compute_bitfield_units(ctx, packed);
+             });
+         }
+     }

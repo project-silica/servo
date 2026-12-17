@@ -49,7 +49,7 @@ use net_traits::{CookieSource, FetchTaskTarget, NetworkError, ReferrerPolicy, ge
 use parking_lot::{Mutex, RwLock};
 use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
 use servo_url::{ImmutableOrigin, ServoUrl};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use url::Url;
 
 use crate::{
@@ -2465,4 +2465,113 @@ fn test_backpressure_following_redirect() {
     spawn_blocking_task(async move {
         methods::fetch(request, &mut target, &mut context).await;
     });
+}
+
+/// Counts the bytes of a response as they arrive, and looks at each of them.
+#[derive(Default)]
+struct CountingFetchTarget {
+    received: usize,
+    finished: bool,
+    /// Told when the first bytes are here.
+    started: Option<oneshot::Sender<()>>,
+}
+
+impl FetchTaskTarget for CountingFetchTarget {
+    fn process_request_body(&mut self, _: &Request) {}
+    fn process_response(&mut self, _: &Request, _: &Response) {}
+    fn process_response_chunk(&mut self, _: &Request, chunk: Bytes) {
+        if let Some(started) = self.started.take() {
+            let _ = started.send(());
+        }
+        for byte in &chunk {
+            assert_eq!(*byte, (self.received % 251) as u8, "at {}", self.received);
+            self.received += 1;
+        }
+    }
+    fn process_response_eof(&mut self, _: &Request, response: &Response) {
+        assert!(!response.is_network_error());
+        self.finished = true;
+    }
+    fn process_csp_violations(&mut self, _: &Request, _: Vec<csp::Violation>) {}
+    fn process_response_length_hint(&mut self, _: &Request, _: usize) {}
+}
+
+/// Fetches a cacheable body of `length` bytes twice and says how often the server was asked for
+/// it. The second fetch begins when the first has ended, or while its body is on its way. Both
+/// must be given all of it.
+fn times_asked_for_body(length: usize, says_its_length: bool, on_its_way: bool) -> usize {
+    let body: Vec<u8> = (0..length).map(|i| (i % 251) as u8).collect();
+    let body = Bytes::from(body);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let asked_in_handler = asked.clone();
+    let (server, url) = make_server(move |_, response| {
+        asked_in_handler.fetch_add(1, Ordering::SeqCst);
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("max-age=36000"),
+        );
+        *response.body_mut() = if says_its_length {
+            make_body(body.to_vec())
+        } else {
+            let frames = (0..length)
+                .step_by(64 * 1024)
+                .map(|start| body.slice(start..length.min(start + 64 * 1024)));
+            make_frame_body(frames.collect())
+        };
+    });
+
+    let request = || {
+        RequestBuilder::new(Some(TEST_WEBVIEW_ID), url.clone(), Referrer::NoReferrer)
+            .method(Method::GET)
+            .destination(Destination::None)
+            .origin(mock_origin())
+            .pipeline_id(Some(TEST_PIPELINE_ID))
+            .policy_container(Default::default())
+            .build()
+    };
+    let (first, second) = (request(), request());
+    let context = new_fetch_context(None, None, None);
+    let targets = spawn_blocking_task(async move {
+        let mut targets = [
+            CountingFetchTarget::default(),
+            CountingFetchTarget::default(),
+        ];
+        let [one, two] = &mut targets;
+        let (started, has_started) = oneshot::channel();
+        one.started = Some(started);
+        let one = methods::fetch(first, one, &context);
+        let two = methods::fetch(second, two, &context);
+        if on_its_way {
+            tokio::join!(one, async {
+                has_started.await.unwrap();
+                two.await
+            });
+        } else {
+            one.await;
+            two.await;
+        }
+        targets
+    });
+    for target in targets {
+        assert!(target.finished);
+        assert_eq!(target.received, length);
+    }
+    let _ = server.close();
+    asked.load(Ordering::SeqCst)
+}
+
+#[test]
+fn test_a_body_is_kept_for_the_next_fetch() {
+    for says_its_length in [true, false] {
+        assert_eq!(times_asked_for_body(1 << 20, says_its_length, false), 1);
+        assert_eq!(times_asked_for_body(1 << 20, says_its_length, true), 1);
+    }
+}
+
+#[test]
+fn test_a_body_too_large_to_be_kept_is_passed_on_in_full() {
+    for says_its_length in [true, false] {
+        assert_eq!(times_asked_for_body(17 << 20, says_its_length, false), 2);
+        assert_eq!(times_asked_for_body(17 << 20, says_its_length, true), 2);
+    }
 }

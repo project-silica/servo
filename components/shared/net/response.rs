@@ -50,13 +50,15 @@ pub enum ResponseBody {
     Receiving(Vec<u8>),
     #[serde(with = "serde_bytes")]
     Done(Vec<u8>),
+    /// The body was passed on as it arrived and is too large to be kept as well.
+    Streamed,
 }
 
 impl ResponseBody {
     pub fn is_done(&self) -> bool {
         match *self {
             ResponseBody::Done(..) => true,
-            ResponseBody::Empty | ResponseBody::Receiving(..) => false,
+            ResponseBody::Empty | ResponseBody::Receiving(..) | ResponseBody::Streamed => false,
         }
     }
 }

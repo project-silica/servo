@@ -3340,6 +3340,7 @@ impl ScriptThread {
             }
 
             document.event_handler().clear_custom_cursors();
+            document.clean_up_media_elements(cx.no_gc());
             let window = document.window();
 
             if !document.window_detached() {

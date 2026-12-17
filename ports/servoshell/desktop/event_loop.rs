@@ -8,6 +8,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::task::Wake;
 use std::time;
 
+#[cfg(feature = "gamepad")]
 use gilrs::Event;
 use log::warn;
 use servo::EventLoopWaker;

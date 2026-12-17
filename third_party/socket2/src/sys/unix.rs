@@ -46,10 +46,8 @@ use std::num::NonZeroU32;
 ))]
 use std::num::NonZeroUsize;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
-#[cfg(all(not(target_os = "wasi"), not(target_os = "silica")))]
+#[cfg(not(target_os = "wasi"))]
 use std::os::unix::ffi::OsStrExt;
-#[cfg(target_os = "silica")]
-use std::os::silica::ffi::OsStrExt;
 #[cfg(all(feature = "all", unix))]
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 #[cfg(not(target_os = "wasi"))]
@@ -436,7 +434,6 @@ type IovLen = usize;
     target_os = "espidf",
     target_os = "vita",
     target_os = "cygwin",
-    target_os = "silica",
 ))]
 type IovLen = c_int;
 #[cfg(target_os = "nuttx")]
@@ -485,7 +482,6 @@ impl Type {
             target_os = "netbsd",
             target_os = "openbsd",
             target_os = "cygwin",
-            target_os = "silica",
             all(target_os = "wasi", not(target_env = "p1")),
         )
     ))]
@@ -903,7 +899,6 @@ impl SockAddr {
 
     /// Returns this address as Unix `SocketAddr` if it is an `AF_UNIX` pathname
     /// address, otherwise returns `None`.
-    #[cfg(unix)]
     pub fn as_unix(&self) -> Option<std::os::unix::net::SocketAddr> {
         let path = self.as_pathname()?;
         // SAFETY: we can represent this as a valid pathname, then so can the
@@ -1045,7 +1040,7 @@ pub(crate) fn try_clone(fd: RawSocket) -> io::Result<RawSocket> {
 
 #[cfg(all(
     feature = "all",
-    any(unix, target_os = "silica", all(target_os = "wasi", not(target_env = "p1"))),
+    any(unix, all(target_os = "wasi", not(target_env = "p1"))),
     not(target_os = "vita")
 ))]
 pub(crate) fn nonblocking(fd: RawSocket) -> io::Result<bool> {

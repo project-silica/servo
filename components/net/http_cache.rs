@@ -27,8 +27,8 @@ use net_traits::request::{CacheMode, Request};
 use net_traits::response::{Response, ResponseBody};
 use net_traits::{CacheEntryDescriptor, Metadata, ResourceFetchTiming};
 use parking_lot::{Mutex as ParkingLotMutex, RwLock as ParkingLotRwLock};
-use quick_cache::sync::{Cache, PlaceholderGuard};
-use quick_cache::{DefaultHashBuilder, Lifecycle, UnitWeighter};
+use quick_cache::sync::{Cache, EntryAction, PlaceholderGuard};
+use quick_cache::{DefaultHashBuilder, Lifecycle, OptionsBuilder, Weighter};
 use serde::{Deserialize, Serialize};
 use servo_arc::Arc;
 use servo_config::pref;
@@ -159,6 +159,21 @@ impl CachedResource {
         self.body.lock().is_done()
     }
 
+    /// Whether the body was too large to be kept: the resource is of no use.
+    fn was_streamed(&self) -> bool {
+        *self.body.lock() == ResponseBody::Streamed
+    }
+
+    /// The memory its body takes.
+    fn body_bytes(&self) -> u64 {
+        match *self.body.lock() {
+            ResponseBody::Receiving(ref body) | ResponseBody::Done(ref body) => {
+                body.capacity() as u64
+            },
+            ResponseBody::Empty | ResponseBody::Streamed => 0,
+        }
+    }
+
     /// Whether this [`CachedResource`] can be used to answer the given `Request`. This
     /// is true if:
     ///
@@ -167,7 +182,7 @@ impl CachedResource {
     /// 3. It is not a partial (206) response or the request has a `Range` header. When the request
     ///    has a `Range` header the caller is expected to decide which part of the resource to use.
     fn can_be_used_to_answer(&self, request: &Request) -> bool {
-        if self.aborted.load(Ordering::Acquire) {
+        if self.aborted.load(Ordering::Acquire) || self.was_streamed() {
             return false;
         }
         if !self.vary_header_matches(&request.headers) {
@@ -269,14 +284,57 @@ pub(crate) struct CachedResponse {
     pub revalidation_guard: StdArc<AtomicBool>,
 }
 
-pub(crate) type CacheEntry = std::sync::Arc<TokioRwLock<Vec<CachedResource>>>;
+/// The bodies the memory cache keeps, together.
+const CACHE_BYTES: u64 = 64 * 1024 * 1024;
+/// Each part of the cache evicts for itself, so that none can keep more than its share: enough
+/// for the largest body kept ([`crate::http_loader`]).
+const CACHE_PARTS: usize = 4;
+
+/// The resources cached for a url.
+#[derive(Clone, Debug)]
+pub struct CacheEntry {
+    resources: StdArc<TokioRwLock<Vec<CachedResource>>>,
+    /// The memory their bodies took when last counted. The cache adds and subtracts by this, so
+    /// it changes only through [`Cache::entry`].
+    bytes: u64,
+}
+
+impl CacheEntry {
+    pub(crate) fn new(resources: Vec<CachedResource>) -> CacheEntry {
+        CacheEntry {
+            bytes: resources.iter().map(CachedResource::body_bytes).sum(),
+            resources: StdArc::new(TokioRwLock::new(resources)),
+        }
+    }
+}
+
+impl std::ops::Deref for CacheEntry {
+    type Target = StdArc<TokioRwLock<Vec<CachedResource>>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.resources
+    }
+}
+
+/// Weighs an entry one, and one more for each share of [`CACHE_BYTES`] its bodies take.
+#[derive(Clone)]
+pub struct BodyWeighter {
+    bytes_per_weight: u64,
+}
+
+impl Weighter<CacheKey, CacheEntry> for BodyWeighter {
+    fn weight(&self, _: &CacheKey, entry: &CacheEntry) -> u64 {
+        1 + entry.bytes / self.bytes_per_weight
+    }
+}
+
 type QuickCache =
-    Cache<CacheKey, CacheEntry, UnitWeighter, DefaultHashBuilder, MemoryCacheLifecycle>;
+    Cache<CacheKey, CacheEntry, BodyWeighter, DefaultHashBuilder, MemoryCacheLifecycle>;
 type QuickCachePlaceholderGuard<'a> = PlaceholderGuard<
     'a,
     CacheKey,
     CacheEntry,
-    UnitWeighter,
+    BodyWeighter,
     DefaultHashBuilder,
     MemoryCacheLifecycle,
 >;
@@ -323,9 +381,7 @@ impl MallocSizeOf for HttpCache {
 impl HttpCache {
     /// Create a new HttpCache with [`HttpCacheAssignment`]
     pub fn new(assignment: HttpCacheAssignment) -> Self {
-        let size = pref!(network_http_cache_size)
-            .try_into()
-            .expect("http_cache_size needs to fit into u64");
+        let weight = pref!(network_http_cache_size).max(1);
 
         let disk_cache = if pref!(network_http_disk_cache_enabled) &&
             let HttpCacheAssignment::Public(cache_directory) = assignment
@@ -335,10 +391,17 @@ impl HttpCache {
             None
         };
 
-        let memory_cache = Cache::with(
-            size,
-            size as u64,
-            UnitWeighter,
+        let options = OptionsBuilder::new()
+            .estimated_items_capacity(weight as usize)
+            .weight_capacity(weight)
+            .shards(CACHE_PARTS)
+            .build()
+            .expect("every option needed is given");
+        let memory_cache = Cache::with_options(
+            options,
+            BodyWeighter {
+                bytes_per_weight: (CACHE_BYTES / weight).max(1),
+            },
             DefaultHashBuilder::default(),
             MemoryCacheLifecycle::new(disk_cache.clone()),
         );
@@ -394,7 +457,11 @@ impl Lifecycle<CacheKey, CacheEntry> for MemoryCacheLifecycle {
     fn is_pinned(&self, key: &CacheKey, val: &CacheEntry) -> bool {
         let pinned = val
             .try_read()
-            .map(|cached_resources| cached_resources.iter().any(|resource| !resource.is_done()))
+            .map(|cached_resources| {
+                cached_resources
+                    .iter()
+                    .any(|resource| !resource.is_done() && !resource.was_streamed())
+            })
             .unwrap_or(true);
         info!("Key {key:?} is pinned",);
         pinned
@@ -976,7 +1043,7 @@ pub fn refresh(
         let cached_resource = &mut cached_resources[cached_resource_index];
         let in_progress_channel = match &*cached_resource.body.lock() {
             ResponseBody::Receiving(..) => Some(unbounded()),
-            ResponseBody::Empty | ResponseBody::Done(..) => None,
+            ResponseBody::Empty | ResponseBody::Done(..) | ResponseBody::Streamed => None,
         };
         match in_progress_channel {
             Some((done_sender, done_receiver)) => {
@@ -1056,6 +1123,30 @@ impl HttpCache {
             None => return,
             Some(resources) => resources,
         };
+        self.notify_awaiting_consumers(&cached_resources, response)
+            .await;
+
+        // The bodies are what they will be: what they take counts from now on, and one that was
+        // too large to be kept goes.
+        let bytes = {
+            let mut cached_resources = cached_resources.write().await;
+            cached_resources.retain(|resource| !resource.was_streamed());
+            cached_resources
+                .iter()
+                .map(CachedResource::body_bytes)
+                .sum()
+        };
+        // (Not waiting for whoever is about to put another entry there.)
+        self.entries
+            .entry(&entry_key, Some(Duration::ZERO), |_, entry| {
+                if StdArc::ptr_eq(&entry.resources, &cached_resources.resources) {
+                    entry.bytes = bytes;
+                }
+                EntryAction::Retain(())
+            });
+    }
+
+    async fn notify_awaiting_consumers(&self, cached_resources: &CacheEntry, response: &Response) {
 
         let actual_response = response.actual_response();
 
@@ -1080,10 +1171,13 @@ impl HttpCache {
                 // Each will then start a new network request.
                 // TODO: Wake-up only one consumer, and make it the producer on which others wait.
                 Data::Cancelled
+            } else if cached_resource.was_streamed() {
+                // Each finds out, and starts a new network request.
+                Data::Done
             } else {
                 match *cached_resource.body.lock() {
                     ResponseBody::Done(_) | ResponseBody::Empty => Data::Done,
-                    ResponseBody::Receiving(_) => {
+                    ResponseBody::Receiving(_) | ResponseBody::Streamed => {
                         continue;
                     },
                 }
@@ -1173,7 +1267,7 @@ impl HttpCache {
     pub async fn get_or_guard(&self, entry_key: CacheKey) -> CachedResourcesOrGuard<'_> {
         let guard_or_value = self.entries.get_value_or_guard_async(&entry_key).await;
         if let Ok(value) = guard_or_value {
-            return CachedResourcesOrGuard::Value(value.write_owned().await);
+            return CachedResourcesOrGuard::Value(value.resources.write_owned().await);
         }
         let guard = guard_or_value.unwrap_err();
 
@@ -1184,7 +1278,7 @@ impl HttpCache {
                         "Cache guard is invalid. This should not happen. Cache will be in inconsistent state."
                     );
                 }
-                let response = response.write_owned().await;
+                let response = response.resources.write_owned().await;
                 CachedResourcesOrGuard::Value(response)
             } else {
                 CachedResourcesOrGuard::Guard(guard)
@@ -1224,6 +1318,9 @@ impl<'a> CachedResourcesOrGuard<'a> {
             // responses to be stored is present in the response.
             return;
         };
+        if *response.body.lock() == ResponseBody::Streamed {
+            return;
+        }
         let Ok(metadata): Result<Metadata, _> = response.metadata().map(Into::into) else {
             return;
         };
@@ -1271,7 +1368,7 @@ impl<'a> CachedResourcesOrGuard<'a> {
             },
             CachedResourcesOrGuard::Guard(placeholder_guard) => {
                 if placeholder_guard
-                    .insert(std::sync::Arc::new(TokioRwLock::new(vec![entry_resource])))
+                    .insert(CacheEntry::new(vec![entry_resource]))
                     .is_err()
                 {
                     error!("Could not insert into cache");

@@ -1,0 +1,73 @@
+--- a/aws-lc/crypto/bio/bio_addr.c
++++ b/aws-lc/crypto/bio/bio_addr.c
+@@ -154,15 +154,21 @@
+     // AF_UNIX includes the trailing NUL written below so |*l| matches the
+     // bytes written to |p| and reflects sockaddr_un's NUL-terminated path.
+     // OpenSSL does not write this NUL; aws-lc intentionally does.
++#ifdef AWS_LC_HAS_AF_UNIX
+     *l = (ap->sa.sa_family == AF_UNIX) ? len + 1 : len;
++#else
++    *l = len;
++#endif
+   }
+ 
+   if (p != NULL) {
+     OPENSSL_memcpy(p, addrptr, len);
++#ifdef AWS_LC_HAS_AF_UNIX
+     if (ap->sa.sa_family == AF_UNIX) {
+       // OpenSSL does not write the terminating NUL
+       ((char *)p)[len] = '\0';
+     }
++#endif
+   }
+ 
+   return 1;
+--- a/aws-lc/crypto/bio/internal.h
++++ b/aws-lc/crypto/bio/internal.h
+@@ -15,7 +15,9 @@
+ #include <sys/types.h>
+ #include <sys/socket.h>
+ #include <netinet/in.h>
++#if !defined(OPENSSL_SILICA)
+ #include <sys/un.h>
++#endif
+ #include <unistd.h>
+ #else
+ OPENSSL_MSVC_PRAGMA(warning(push, 3))
+--- a/aws-lc/crypto/rand_extra/getentropy.c
++++ b/aws-lc/crypto/rand_extra/getentropy.c
+@@ -17,7 +17,7 @@
+ #include <stdlib.h>
+ #include <unistd.h>
+ 
+-#if defined(OPENSSL_MACOS)
++#if defined(OPENSSL_MACOS) || defined(OPENSSL_SILICA)
+ // MacOS does not declare getentropy in uinstd.h like other OS's. 
+ #include <sys/random.h>
+ #endif
+--- a/aws-lc/crypto/rand_extra/internal.h
++++ b/aws-lc/crypto/rand_extra/internal.h
+@@ -13,7 +13,7 @@
+ #elif defined(OPENSSL_MACOS) || defined(OPENSSL_OPENBSD) || \
+     defined(OPENSSL_FREEBSD)  || defined(OPENSSL_NETBSD) || \
+     defined(OPENSSL_SOLARIS) || defined(OPENSSL_WASM) || \
+-    (defined(OPENSSL_LINUX) && !defined(HAVE_LINUX_RANDOM_H))
++    defined(OPENSSL_SILICA) || (defined(OPENSSL_LINUX) && !defined(HAVE_LINUX_RANDOM_H))
+ #define OPENSSL_RAND_GETENTROPY
+ // OPENSSL_APPLE is always defined when OPENSSL_MACOS is defined, so this
+ // branch must come after the OPENSSL_MACOS branch above.
+--- a/aws-lc/include/openssl/target.h
++++ b/aws-lc/include/openssl/target.h
+@@ -184,6 +184,12 @@
+ #define OPENSSL_NO_THREADS_CORRUPT_MEMORY_AND_LEAK_SECRETS_IF_THREADED
+ #endif
+ 
++// Silica has threads, files, and TCP and UDP sockets. It has no terminals.
++#if defined(__silica__)
++#define OPENSSL_SILICA
++#define OPENSSL_NO_TTY
++#endif
++
+ #if defined(__ANDROID_API__)
+ #define OPENSSL_ANDROID
+ #endif

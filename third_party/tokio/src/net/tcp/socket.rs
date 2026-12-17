@@ -605,6 +605,7 @@ impl TcpSocket {
         target_os = "illumos",
         target_os = "haiku",
         target_os = "wasi",
+        target_os = "silica",
     )))]
     #[cfg_attr(
         docsrs,
@@ -635,6 +636,7 @@ impl TcpSocket {
         target_os = "illumos",
         target_os = "haiku",
         target_os = "wasi",
+        target_os = "silica",
     )))]
     #[cfg_attr(
         docsrs,
@@ -669,6 +671,7 @@ impl TcpSocket {
         target_os = "illumos",
         target_os = "haiku",
         target_os = "wasi",
+        target_os = "silica",
     )))]
     #[cfg_attr(
         docsrs,
@@ -699,6 +702,7 @@ impl TcpSocket {
         target_os = "illumos",
         target_os = "haiku",
         target_os = "wasi",
+        target_os = "silica",
     )))]
     #[cfg_attr(
         docsrs,

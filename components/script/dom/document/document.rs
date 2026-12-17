@@ -887,7 +887,11 @@ impl Document {
             self.salvageable.set(false);
         }
 
-        self.clean_up_media_elements(cx.no_gc());
+        // The media of a document that may be shown again only rests while the document is not
+        // fully active, see `set_activity`.
+        if !self.salvageable.get() {
+            self.clean_up_media_elements(cx.no_gc());
+        }
         self.clean_up_audio_contexts(cx);
 
         // Step 3. For each WebTransport object transport whose relevant global object is window, run the context cleanup steps given transport.
@@ -940,7 +944,7 @@ impl Document {
             .remove(&Dom::from_ref(element));
     }
 
-    fn clean_up_media_elements(&self, no_gc: &NoGC) {
+    pub(crate) fn clean_up_media_elements(&self, no_gc: &NoGC) {
         let media_elements: Vec<DomRoot<HTMLMediaElement>> = self
             .active_media_elements
             .borrow()
