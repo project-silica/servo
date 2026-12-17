@@ -12,6 +12,7 @@ use std::{env, process};
         not(target_os = "ios"),
         not(target_os = "android"),
         not(target_env = "ohos"),
+        not(target_os = "silica"),
         not(target_arch = "arm"),
         not(target_arch = "aarch64"),
         not(target_arch = "riscv32"),
@@ -102,6 +103,7 @@ pub fn content_process_sandbox_profile() -> Profile {
     not(target_os = "ios"),
     not(target_os = "android"),
     not(target_env = "ohos"),
+    not(target_os = "silica"),
     not(target_arch = "arm"),
     not(target_arch = "aarch64"),
     not(target_arch = "riscv32"),
@@ -135,6 +137,7 @@ pub fn content_process_sandbox_profile() -> Profile {
     target_os = "ios",
     target_os = "android",
     target_env = "ohos",
+    target_os = "silica",
     target_arch = "arm",
     target_arch = "riscv32",
     target_arch = "riscv64",
@@ -186,6 +189,7 @@ pub fn spawn_multiprocess(
     not(target_os = "ios"),
     not(target_os = "android"),
     not(target_env = "ohos"),
+    not(target_os = "silica"),
     not(target_arch = "arm"),
     not(target_arch = "aarch64"),
     not(target_arch = "riscv32"),
@@ -251,6 +255,133 @@ pub fn spawn_multiprocess(
     sender.send(content)?;
 
     Ok(process)
+}
+
+#[cfg(target_os = "silica")]
+#[expect(unsafe_code)]
+fn load_silica_interp() -> Vec<u8> {
+    use silica_native::{grant_slot, inspect_slot, CapHandle, NativeChannel, ObjectType, PeerMem};
+    use silica_pkg::app::SLOT_LOADER;
+    use silica_protocols::pkg::loader;
+
+    let loader_cap = grant_slot(SLOT_LOADER);
+    if !matches!(inspect_slot(loader_cap), Some((ObjectType::Endpoint, _))) {
+        return Vec::new();
+    }
+    let mut client = loader::Client::<NativeChannel, CapHandle>::from(NativeChannel::new(loader_cap));
+    let Ok(reply) = client.load("ld-silica.so") else {
+        return Vec::new();
+    };
+    let Some(mem) = PeerMem::map(reply.frame, false) else {
+        return Vec::new();
+    };
+    let len = (reply.len as usize).min(mem.len());
+    // SAFETY: `PeerMem` maps `mem.len()` readable bytes for the duration of `mem`.
+    unsafe { std::slice::from_raw_parts(mem.as_ptr(), len) }.to_vec()
+}
+
+#[cfg(target_os = "silica")]
+pub fn spawn_multiprocess(
+    content: UnprivilegedContent,
+) -> Result<crate::process_manager::Process, ipc_channel::IpcError> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::OnceLock;
+
+    use ipc_channel::ipc::{IpcOneShotServer, IpcSender};
+    use ipc_channel::platform::silica::oneshot_server_endpoint;
+    use silica_native::{
+        grant_slot, inspect_slot, rights, sched_cap, sched_count, ChildProc, ChildSpecEx,
+        NativeGrant, ObjectType, PreparedImage,
+    };
+    use silica_pkg::app::SLOT_LOADER;
+
+    struct CachedContentImage {
+        prepared: PreparedImage,
+        interp: Vec<u8>,
+    }
+
+    static NEXT_CONTENT_ID: AtomicU32 = AtomicU32::new(1);
+    static CONTENT_IMAGE: OnceLock<Option<CachedContentImage>> = OnceLock::new();
+
+    let (server, token) = IpcOneShotServer::<IpcSender<UnprivilegedContent>>::new()
+        .expect("Failed to create Silica IPC one-shot server.");
+
+    let ep_slot = oneshot_server_endpoint(&token)
+        .expect("Silica IPC one-shot server must own a kernel Endpoint.");
+
+    let cached = CONTENT_IMAGE.get_or_init(|| {
+        let image = std::fs::read("/bundle/bin/servoshell")
+            .or_else(|_| {
+                let exe_path = env::current_exe()?;
+                std::fs::read(&exe_path)
+            })
+            .ok()?;
+        let prepared = PreparedImage::new(&image)?;
+        let interp = load_silica_interp();
+        Some(CachedContentImage { prepared, interp })
+    });
+
+    let id = NEXT_CONTENT_ID.fetch_add(1, Ordering::Relaxed);
+    let mut extra_sched = Vec::new();
+    let total_sched = sched_count();
+    for idx in 1..total_sched {
+        if let Some(cap) = sched_cap(idx) {
+            extra_sched.push(cap);
+        }
+    }
+
+    // Zero ambient authority: child receives ONLY the bootstrap IPC Endpoint in
+    // grant slot 0 and the read-only signed library loader (`SLOT_LOADER`) so
+    // `ld-silica.so` can map `libc.so` / `libc++.so.1` (no UI, GPU, net, fs,
+    // audio, camera, or picker capabilities).
+    let mut grants = [NativeGrant::none(); (SLOT_LOADER as usize) + 1];
+    grants[0] = NativeGrant::lend(ep_slot, rights::ALL);
+    let loader_cap = grant_slot(SLOT_LOADER);
+    let grant_len = if matches!(inspect_slot(loader_cap), Some((ObjectType::Endpoint, _))) {
+        grants[SLOT_LOADER as usize] = NativeGrant::lend(loader_cap, rights::CALL);
+        grants.len()
+    } else {
+        1
+    };
+    let opts = format!("content_process=1\0ipc_token={token}\0");
+
+    let child = if let Some(img) = cached.as_ref() {
+        let spec = ChildSpecEx {
+            image: &[],
+            prepared: Some(&img.prepared),
+            interp: &img.interp,
+            mem_bits: 27,    // 128 MiB content process Untyped budget
+            aspace_bits: 20, // 1 MiB page-table budget
+            space_bits: 12,  // 4096 CapSpace slots
+            stack_bits: 20,  // 1 MiB main thread stack
+            isolated: true,  // ASPACE_ISOLATED hardware isolation
+            id: id as u64,
+            exit_ep: 0,
+            fault_ep: 0,
+            sched_cap: sched_cap(0).unwrap_or(0),
+            sched_extra: &extra_sched,
+            grants: &grants[..grant_len],
+            args: [0; 8],
+            options: opts.as_bytes(),
+        };
+        ChildProc::spawn_ex(&spec)
+    } else {
+        None
+    };
+
+    let Some(child) = child else {
+        return Err(ipc_channel::IpcError::Io(std::io::Error::other(
+            "Failed to spawn Silica ASPACE_ISOLATED content process",
+        )));
+    };
+
+    let (_receiver, sender) = server.accept().expect("Silica content process handshake failed.");
+    sender.send(content)?;
+
+    Ok(crate::process_manager::Process::SilicaIsolated {
+        id,
+        child: Some(child),
+    })
 }
 
 #[cfg(target_os = "ios")]

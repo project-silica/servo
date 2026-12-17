@@ -27,4 +27,11 @@ mod ohos {
 #[cfg(any(target_env = "ohos", ohos_mock))]
 pub use self::ohos::font_list;
 
+#[cfg(target_os = "silica")]
+mod silica {
+    pub mod font_list;
+}
+#[cfg(target_os = "silica")]
+pub use self::silica::font_list;
+
 mod library_handle;

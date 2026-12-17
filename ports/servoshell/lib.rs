@@ -11,10 +11,12 @@ mod test;
 mod backtrace;
 #[cfg(not(target_env = "ohos"))]
 mod crash_handler;
-#[cfg(not(any(target_os = "android", target_env = "ohos")))]
+#[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "silica")))]
 pub(crate) mod desktop;
 #[cfg(any(target_os = "android", target_env = "ohos"))]
 mod egl;
+#[cfg(target_os = "silica")]
+pub(crate) mod silica;
 #[cfg(not(any(target_os = "android", target_env = "ohos")))]
 mod panic_hook;
 mod parser;
@@ -36,9 +38,14 @@ pub mod platform {
     pub fn deinit(_clean_shutdown: bool) {}
 }
 
-#[cfg(not(any(target_os = "android", target_env = "ohos")))]
+#[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "silica")))]
 pub fn main() {
     desktop::cli::main()
+}
+
+#[cfg(target_os = "silica")]
+pub fn main() {
+    silica::main()
 }
 
 pub fn init_crypto() {

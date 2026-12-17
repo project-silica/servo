@@ -1,6 +1,13 @@
 [target.aarch64-linux-android]
 linker = "aarch64-linux-android30-clang"
 
+[target.x86_64-unknown-silica]
+rustflags = [
+  "-C", "target-cpu=x86-64-v3",
+  "-C", "target-feature=-crt-static",
+  "-C", "link-arg=--dynamic-linker=ld-silica.so",
+]
+
 [target.armv7-linux-androideabi]
 linker = "armv7a-linux-androideabi30-clang"
 
@@ -54,5 +61,18 @@ CXX_x86_64_pc_windows_msvc = "clang-cl.exe"
 CC_aarch64_pc_windows_msvc = "clang-cl.exe"
 CXX_aarch64_pc_windows_msvc = "clang-cl.exe"
 
+# Native x86_64-unknown-silica cross-build (zero hardcoded host paths, zero Linux shims).
+CC_x86_64_unknown_silica = { value = "../target/llvm-silica/bin/clang", relative = true }
+CXX_x86_64_unknown_silica = { value = "../target/llvm-silica/bin/clang++", relative = true }
+AR_x86_64_unknown_silica = { value = "../target/llvm-silica/bin/llvm-ar", relative = true }
+RANLIB_x86_64_unknown_silica = { value = "../target/llvm-silica/bin/llvm-ranlib", relative = true }
+CXXSTDLIB_x86_64_unknown_silica = "c++"
+SILICA_SYSROOT = { value = "../target/sysroot-x86_64-unknown-silica", relative = true }
+SILICA_GPU_DIST = { value = "../target/gpu-dist", relative = true }
+CMAKE_TOOLCHAIN_FILE_x86_64_unknown_silica = { value = "cmake/silica-x86_64-toolchain.cmake", relative = true }
+CFLAGS_x86_64_unknown_silica = "--target=x86_64-unknown-silica -march=x86-64-v3 -fPIC"
+CXXFLAGS_x86_64_unknown_silica = "--target=x86_64-unknown-silica -march=x86-64-v3 -fPIC"
+
 [build]
+rustc-wrapper = ""
 rustdocflags = ["--document-private-items"]

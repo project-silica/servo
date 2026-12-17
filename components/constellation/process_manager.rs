@@ -12,6 +12,11 @@ use servo_base::generic_channel::SendError;
 pub enum Process {
     Unsandboxed(Child),
     Sandboxed(u32),
+    #[cfg(target_os = "silica")]
+    SilicaIsolated {
+        id: u32,
+        child: Option<silica_native::ChildProc>,
+    },
 }
 
 impl Process {
@@ -19,6 +24,8 @@ impl Process {
         match self {
             Self::Unsandboxed(child) => child.id(),
             Self::Sandboxed(pid) => *pid,
+            #[cfg(target_os = "silica")]
+            Self::SilicaIsolated { id, .. } => *id,
         }
     }
 
@@ -30,6 +37,12 @@ impl Process {
             Self::Sandboxed(_pid) => {
                 // TODO: use nix::waitpid() on supported platforms.
                 warn!("wait() is not yet implemented for sandboxed processes.");
+            },
+            #[cfg(target_os = "silica")]
+            Self::SilicaIsolated { child, .. } => {
+                // Dropping `ChildProc` invokes O(1) capability revocation and
+                // reclaims all child memory and threads.
+                let _ = child.take();
             },
         }
     }

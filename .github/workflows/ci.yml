@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main, silica-port]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check-silica:
+    name: Build & Verify Servo for x86_64-unknown-silica
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout servo
+        uses: actions/checkout@v4
+        with:
+          path: servo
+
+      - name: Checkout Silica OS tooling
+        run: |
+          git clone --depth 1 "https://github.com/project-silica/os.git" os
+
+      - name: Verify target purity
+        env:
+          SILICA_WS: ${{ github.workspace }}
+          SILICA_CONTAINED: "1"
+        run: |
+          bash os/tools/check-target-purity.sh
+
+      - name: Validate silica-app.toml manifest
+        run: |
+          test -f servo/silica-app.toml
+          grep -q 'id = "servo"' servo/silica-app.toml
+          grep -q 'silica-gpu' servo/silica-app.toml
+          ! grep -q 'home:rw' servo/silica-app.toml
+          ! grep -q 'session:control' servo/silica-app.toml
