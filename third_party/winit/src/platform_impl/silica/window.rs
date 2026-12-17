@@ -53,12 +53,21 @@ pub(super) enum Presented {
     Gone,
 }
 
-/// One image a GPU driver draws into.
+/// What an image's memory is.
+#[derive(Clone, Copy)]
+pub(super) enum Memory {
+    /// A `silica.gpu.Buffer`, with the virtio format of its pixels.
+    Gpu { format: u32 },
+    /// A frame of this program.
+    Frame,
+}
+
+/// One image a graphics driver draws into.
 pub(super) struct Image {
     /// Width, height and rows above the picture.
     size: (u32, u32, u32),
     stride: u32,
-    format: u32,
+    memory: Memory,
     buffer: CapHandle,
     pixels: &'static mut [u32],
     /// [`Inner::header_drawn`] when the header was last put into this image.
@@ -71,11 +80,11 @@ impl Image {
     pub(super) fn new(
         size: (u32, u32, u32),
         stride: u32,
-        format: u32,
+        memory: Memory,
         buffer: CapHandle,
         pixels: &'static mut [u32],
     ) -> Self {
-        Self { size, stride, format, buffer, pixels, header: 0 }
+        Self { size, stride, memory, buffer, pixels, header: 0 }
     }
 }
 
@@ -739,9 +748,13 @@ impl Inner {
             Some(slot) => slot as u32,
             None => {
                 let Some(slot) = set.slots.iter().position(Option::is_none) else { return Presented::Gone };
-                let lent = CapHandle::derive(image.buffer.slot(), rights::WRITE | rights::GRANT, 0);
-                let attached = lent
-                    .is_some_and(|cap| self.surface.attach_gpu(slot as u32, cap, image.stride, image.format));
+                let lend = |rights| CapHandle::derive(image.buffer.slot(), rights, 0);
+                let attached = match image.memory {
+                    Memory::Gpu { format } => lend(rights::WRITE | rights::GRANT)
+                        .is_some_and(|cap| self.surface.attach_gpu(slot as u32, cap, image.stride, format)),
+                    Memory::Frame => lend(rights::READ)
+                        .is_some_and(|cap| self.surface.attach_frame(slot as u32, cap, image.stride)),
+                };
                 if !attached {
                     return self.refused();
                 }

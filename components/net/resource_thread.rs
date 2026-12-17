@@ -728,6 +728,10 @@ impl ResourceChannelManager {
                     let _ = sender.send(());
                 })
             },
+            CoreResourceMsg::ReleaseMemory => {
+                let http_state = http_state.clone();
+                spawn_task(async move { http_state.http_cache.release_memory().await })
+            },
             // Ignore these messages as they are only sent on very specific channels.
             CoreResourceMsg::CollectMemoryReport(_) |
             CoreResourceMsg::RevokeTokenForFile(..) |

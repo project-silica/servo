@@ -429,6 +429,14 @@ impl HttpCache {
         }
     }
 
+    /// Empties the memory cache, into the disk cache if there is one.
+    pub async fn release_memory(&self) {
+        self.drain_to_disk().await;
+        if self.disk_cache.is_none() {
+            self.entries.clear();
+        }
+    }
+
     #[cfg(feature = "test-util")]
     #[expect(missing_docs)]
     pub fn disk_cache(&self) -> Option<StdArc<DiskCache>> {

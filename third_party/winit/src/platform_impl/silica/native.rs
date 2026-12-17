@@ -1,4 +1,4 @@
-//! `silica_window_t` (`silica_window.h`): what a GPU driver needs of a window.
+//! `silica_window_t` (`silica_window.h`): what a graphics driver needs of a window.
 //!
 //! This is the one place where the backend meets C. The table lives in the
 //! window's [`Shared`] allocation and is handed out as its raw window handle;
@@ -9,9 +9,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use silica_sdk::native::CapHandle;
 
-use super::window::{Image, Presented, Rect, Shared};
+use super::window::{Image, Memory, Presented, Rect, Shared};
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 const OK: i32 = 0;
 const RESIZED: i32 = 1;
@@ -32,8 +32,12 @@ struct RawImage {
     stride: u32,
     format: u32,
     buffer: u64,
+    kind: u32,
     pixels: *mut c_void,
 }
+
+/// `silica_window_memory_t`.
+const GPU_BUFFER: u32 = 1;
 
 /// `silica_window_t`.
 #[repr(C)]
@@ -94,11 +98,14 @@ unsafe extern "C" fn set_images(data: *mut c_void, images: *const RawImage, coun
                         Image::new(
                             (i.size.width, i.size.height, i.size.top),
                             i.stride,
-                            i.format,
+                            match i.kind {
+                                GPU_BUFFER => Memory::Gpu { format: i.format },
+                                _ => Memory::Frame,
+                            },
                             CapHandle::from_raw(i.buffer),
                             // SAFETY: the driver keeps this memory mapped until
                             // `release_images`, and does not write the rows above
-                            // the picture; the GPU is done with it at `present`.
+                            // the picture; it is done drawing at `present`.
                             std::slice::from_raw_parts_mut(i.pixels.cast(), words),
                         )
                     })

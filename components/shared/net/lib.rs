@@ -757,6 +757,11 @@ impl ResourceThreads {
             .core_thread
             .send(CoreResourceMsg::StoreCacheToDisk(sender));
     }
+
+    /// Give back the memory of the cached responses.
+    pub fn release_memory(&self) {
+        let _ = self.core_thread.send(CoreResourceMsg::ReleaseMemory);
+    }
 }
 
 impl GenericSend<CoreResourceMsg> for ResourceThreads {
@@ -906,6 +911,8 @@ pub enum CoreResourceMsg {
     RevokeTokenForFile(BlobTokenRevocationRequest),
     RefreshTokenForFile(BlobTokenRefreshRequest),
     StoreCacheToDisk(GenericSender<()>),
+    /// Keep the cached responses on disk alone, or not at all where there is none.
+    ReleaseMemory,
 }
 
 #[derive(Debug, Deserialize, MallocSizeOf, Serialize)]

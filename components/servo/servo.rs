@@ -1293,6 +1293,17 @@ impl Servo {
         );
     }
 
+    /// Give back memory that can be filled again when it is needed: pages of the session history
+    /// that are not shown (they are loaded again when someone returns to them), what scripts no
+    /// longer reach, and cached responses, glyphs and images. For an embedder that learns that
+    /// memory is running out.
+    pub fn release_memory(&self) {
+        self.0
+            .constellation_proxy
+            .send(EmbedderToConstellationMessage::ReleaseMemory);
+        self.paint().release_memory();
+    }
+
     pub(crate) fn paint<'a>(&'a self) -> Ref<'a, Paint> {
         self.0.paint.borrow()
     }
