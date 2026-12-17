@@ -8,7 +8,7 @@ use std::path::PathBuf;
 #[cfg(not(any(target_os = "android", target_env = "ohos")))]
 use std::sync::Mutex;
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "silica")))]
 pub(crate) fn open_resource_protocol_file(path: &str) -> Option<Box<dyn Read + Send>> {
     let dir = resource_root_dir_path().join("resource_protocol");
     let file_path = dir.join(path);
@@ -24,8 +24,17 @@ pub(crate) fn open_resource_protocol_file(path: &str) -> Option<Box<dyn Read + S
     Some(Box::new(flate2::read::GzDecoder::new(file)))
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "silica"))]
 pub(crate) fn open_resource_protocol_file(path: &str) -> Option<Box<dyn Read + Send>> {
+    #[cfg(target_os = "silica")]
+    {
+        let disk = PathBuf::from("/bundle/resources/resource_protocol").join(path);
+        if disk.is_file() {
+            if let Ok(file) = std::fs::File::open(disk) {
+                return Some(Box::new(file));
+            }
+        }
+    }
     macro_rules! embed {
         ($($name:literal),* $(,)?) => {
             match path {

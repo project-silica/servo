@@ -1,0 +1,30 @@
+[app]
+id = "servo"
+name = "Servo"
+version = "0.9.0"
+bin = "bin/servoshell"
+description = "Parallel web browser engine built natively for Silica OS"
+categories = ["Network", "WebBrowser"]
+handles = ["text/html", "application/xhtml+xml", "x-scheme-handler/http", "x-scheme-handler/https"]
+single_instance = true
+default_size = [1280, 800]
+memory_bits = 30
+libs = ["silica-runtime", "silica-gpu"]
+caps = [
+    "ui",
+    "gpu:render",
+    "net:dns",
+    "net:tcp",
+    "net:udp",
+    "net:loopback-listen",
+    "audio:play",
+    "audio:capture",
+    "camera:capture",
+    "fonts:ro",
+    "certs:ro",
+    "picker",
+    "screencast",
+    "notify",
+    "bundle:ro",
+    "dir:profile:rw",
+]

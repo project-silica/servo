@@ -24,7 +24,7 @@ impl FontIdentifier {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "silica"))]
 mod platform {
     use std::fs::File;
     use std::path::{Path, PathBuf};
@@ -68,11 +68,19 @@ mod platform {
 
         #[expect(unsafe_code)]
         pub fn font_data_and_index(&self) -> Option<FontDataAndIndex> {
-            let file = File::open(Path::new(&*self.path)).ok()?;
-            let mmap = unsafe { Mmap::map(&file).ok()? };
+            let path = Path::new(&*self.path);
+            let data = if let Ok(file) = File::open(path) {
+                if let Ok(mmap) = unsafe { Mmap::map(&file) } {
+                    FontData::from_mmap(mmap)
+                } else {
+                    FontData::from_vec(std::fs::read(path).ok()?)
+                }
+            } else {
+                return None;
+            };
 
             Some(FontDataAndIndex {
-                data: FontData::from_mmap(mmap),
+                data,
                 index: self.face_index as u32,
             })
         }

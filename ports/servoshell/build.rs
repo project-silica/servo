@@ -82,6 +82,25 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut libgcc = File::create(out.join("libgcc.a")).unwrap();
         libgcc.write_all(b"INPUT(-lunwind)").unwrap();
         println!("cargo:rustc-link-search=native={}", out.display());
+    } else if target_os == "silica" {
+        if let Ok(sysroot) = std::env::var("SILICA_SYSROOT") {
+            let lib_dir = Path::new(&sysroot).join("lib");
+            println!("cargo:rustc-link-search=native={}", lib_dir.display());
+            println!("cargo:rustc-link-arg=-rpath-link={}", lib_dir.display());
+        }
+        if let Ok(gpu_dist) = std::env::var("SILICA_GPU_DIST") {
+            let gpu_lib = Path::new(&gpu_dist).join("usr/local/lib");
+            if gpu_lib.exists() {
+                println!("cargo:rustc-link-search=native={}", gpu_lib.display());
+                println!("cargo:rustc-link-arg=-rpath-link={}", gpu_lib.display());
+                println!("cargo:rustc-link-arg=--no-as-needed");
+                println!("cargo:rustc-link-arg=-lEGL");
+                println!("cargo:rustc-link-arg=-lGLESv2");
+                println!("cargo:rustc-link-arg=--as-needed");
+            }
+        }
+        println!("cargo:rustc-link-lib=dylib=c++");
+        println!("cargo:rustc-link-lib=dylib=c++abi");
     }
 
     match git_sha() {

@@ -365,6 +365,7 @@ servo-media-gstreamer-render = { version = "=0.9.0", path = "components/media/ba
 servo-media-gstreamer-render-android = { version = "=0.9.0", path = "components/media/backends/gstreamer/render-android" }
 servo-media-gstreamer-render-unix = { version = "=0.9.0", path = "components/media/backends/gstreamer/render-unix" }
 servo-media-ohos = { version = "=0.9.0", path = "components/media/backends/ohos" }
+servo-media-silica = { version = "=0.9.0", path = "components/media/backends/silica" }
 servo-media-player = { version = "=0.9.0", path = "components/media/player" }
 servo-media-streams = { version = "=0.9.0", path = "components/media/streams" }
 servo-media-traits = { version = "=0.9.0", path = "components/media/traits" }
@@ -466,6 +467,24 @@ lto = "thin"
 codegen-units = 1
 
 [patch.crates-io]
+libc = { path = "../mlibc/crates/libc" }
+inventory = { path = "third_party/inventory" }
+getrandom = { path = "third_party/getrandom-0.4" }
+socket2 = { path = "third_party/socket2" }
+mio = { path = "third_party/mio" }
+tokio = { path = "third_party/tokio" }
+url = { path = "third_party/url" }
+webdriver = { path = "third_party/webdriver" }
+rustls-platform-verifier = { path = "third_party/rustls-platform-verifier" }
+imsz = { path = "third_party/imsz" }
+freetype-sys = { path = "third_party/freetype-sys" }
+mozangle = { path = "third_party/mozangle" }
+wr_glyph_rasterizer = { path = "third_party/wr_glyph_rasterizer" }
+surfman = { path = "third_party/surfman" }
+ipc-channel = { path = "third_party/ipc-channel" }
+
+[patch."https://github.com/servo/stylo"]
+stylo = { path = "third_party/stylo" }
 # If you need to temporarily test Servo with a local fork of some upstream
 # crate, add that here. Use the form:
 #

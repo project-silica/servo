@@ -138,7 +138,7 @@ impl ServoShellWindow {
 
         #[cfg(all(
             feature = "gamepad",
-            not(any(target_os = "android", target_env = "ohos"))
+            not(any(target_os = "android", target_env = "ohos", target_os = "silica"))
         ))]
         if let Some(gamepad_delegate) = state.gamepad_delegate() {
             webview_builder = webview_builder.gamepad_delegate(gamepad_delegate);
@@ -458,7 +458,7 @@ pub(crate) trait PlatformWindow {
     fn clear_custom_cursors(&self, _cursors: &[CursorId]) {}
     #[cfg(all(
         feature = "webxr",
-        not(any(target_os = "android", target_env = "ohos"))
+        not(any(target_os = "android", target_env = "ohos", target_os = "silica"))
     ))]
     fn new_glwindow(
         &self,
@@ -498,7 +498,7 @@ pub(crate) trait PlatformWindow {
     fn notify_crashed(&self, _: WebView, _reason: String, _backtrace: Option<String>) {}
     fn show_console_message(&self, _level: ConsoleLogLevel, _message: &str) {}
 
-    #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+    #[cfg(not(any(target_os = "android", target_env = "ohos", target_os = "silica")))]
     /// If this window is a headed window, access the concrete type.
     fn as_headed_window(&self) -> Option<&crate::desktop::headed_window::HeadedWindow> {
         None
@@ -507,6 +507,12 @@ pub(crate) trait PlatformWindow {
     #[cfg(any(target_os = "android", target_env = "ohos"))]
     /// If this window is a headed window, access the concrete type.
     fn as_headed_window(&self) -> Option<&crate::egl::app::EmbeddedPlatformWindow> {
+        None
+    }
+
+    #[cfg(target_os = "silica")]
+    /// If this window is a headed window, access the concrete type.
+    fn as_headed_window(&self) -> Option<&crate::silica::window::SilicaHeadedWindow> {
         None
     }
 

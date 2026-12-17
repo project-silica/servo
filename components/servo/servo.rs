@@ -24,6 +24,7 @@ use fonts::{SystemFontService, SystemFontServiceProxy};
     not(target_arch = "riscv32"),
     not(target_arch = "riscv64"),
     not(target_env = "ohos"),
+    not(target_os = "silica"),
 ))]
 use gaol::sandbox::{ChildSandbox, ChildSandboxMethods};
 #[cfg(feature = "multiprocess")]
@@ -79,6 +80,7 @@ use servo_constellation::UnprivilegedContent;
     not(target_arch = "riscv32"),
     not(target_arch = "riscv64"),
     not(target_env = "ohos"),
+    not(target_os = "silica"),
 ))]
 use servo_constellation::content_process_sandbox_profile;
 use servo_constellation::{
@@ -120,7 +122,7 @@ use crate::webview_delegate::{
 
 #[cfg(all(
     feature = "media-gstreamer",
-    not(any(target_os = "android", target_env = "ohos"))
+    not(any(target_os = "android", target_env = "ohos", target_os = "silica"))
 ))]
 mod media_platform {
     use servo_media_gstreamer::GStreamerBackend;
@@ -170,8 +172,19 @@ mod media_platform {
     }
 }
 
+#[cfg(target_os = "silica")]
+mod media_platform {
+    use servo_media_silica::SilicaBackend;
+
+    use super::ServoMedia;
+    pub fn init() {
+        ServoMedia::init::<SilicaBackend>();
+    }
+}
+
 #[cfg(all(
     not(target_env = "ohos"),
+    not(target_os = "silica"),
     not(all(feature = "media-gstreamer", not(target_os = "android")))
 ))]
 mod media_platform {
@@ -1579,11 +1592,18 @@ pub fn run_content_process(token: String) {
     not(target_arch = "riscv32"),
     not(target_arch = "riscv64"),
     not(target_env = "ohos"),
+    not(target_os = "silica"),
 ))]
 fn create_sandbox() {
     ChildSandbox::new(content_process_sandbox_profile())
         .activate()
         .expect("Failed to activate sandbox!");
+}
+
+#[cfg(target_os = "silica")]
+fn create_sandbox() {
+    // Silica content processes are spawned in zero-authority `ASPACE_ISOLATED`
+    // address spaces with capability-restricted CapSpaces by the parent.
 }
 
 #[cfg(any(

@@ -1,0 +1,22 @@
+--- a/aws-lc/crypto/rand_extra/internal.h
++++ b/aws-lc/crypto/rand_extra/internal.h
+@@ -13,7 +13,7 @@
+ #elif defined(OPENSSL_MACOS) || defined(OPENSSL_OPENBSD) || \
+     defined(OPENSSL_FREEBSD)  || defined(OPENSSL_NETBSD) || \
+     defined(OPENSSL_SOLARIS) || defined(OPENSSL_WASM) || \
+-    (defined(OPENSSL_LINUX) && !defined(HAVE_LINUX_RANDOM_H))
++    defined(__silica__) || (defined(OPENSSL_LINUX) && !defined(HAVE_LINUX_RANDOM_H))
+ #define OPENSSL_RAND_GETENTROPY
+ // OPENSSL_APPLE is always defined when OPENSSL_MACOS is defined, so this
+ // branch must come after the OPENSSL_MACOS branch above.
+--- a/aws-lc/crypto/rand_extra/getentropy.c
++++ b/aws-lc/crypto/rand_extra/getentropy.c
+@@ -17,7 +17,7 @@
+ #include <stdlib.h>
+ #include <unistd.h>
+ 
+-#if defined(OPENSSL_MACOS)
++#if defined(OPENSSL_MACOS) || defined(__silica__)
+ // MacOS does not declare getentropy in uinstd.h like other OS's. 
+ #include <sys/random.h>
+ #endif
