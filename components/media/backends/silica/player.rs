@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crossbeam_channel::{Sender, unbounded};
-use log::{debug, warn};
+use log::debug;
 use malloc_size_of_derive::MallocSizeOf;
 use servo_base::generic_channel::GenericCallback;
 use servo_media_player::audio::AudioRenderer;
@@ -21,23 +21,6 @@ use servo_media_player::video::{Buffer, VideoFrame, VideoFrameData, VideoFrameRe
 use servo_media_player::{PlaybackState, Player, PlayerError, PlayerEvent, StreamType};
 use servo_media_streams::registry::MediaStreamId;
 use servo_media_traits::{MediaInstance, MediaInstanceError};
-
-#[cfg(target_os = "silica")]
-pub(crate) fn load_media_decoder_elf() -> Option<Vec<u8>> {
-    for path in [
-        "/ro/media-decoder.elf",
-        "/bundle/media-decoder.elf",
-        "/bin/media-decoder.elf",
-        "/system/bin/media-decoder.elf",
-    ] {
-        if let Ok(bytes) = std::fs::read(path) {
-            if !bytes.is_empty() {
-                return Some(bytes);
-            }
-        }
-    }
-    None
-}
 
 #[derive(MallocSizeOf)]
 struct RawBgraBuffer {
@@ -142,47 +125,24 @@ fn run_player_worker(
         use media_ring::{AudioRing, BitstreamRing, PixelFmt, VideoPool};
         use silica_audio::{HEADER_BYTES, OFF_CAPACITY, OFF_READ_POS, OFF_WRITE_POS};
         use silica_native::{
-            ChildProc, ChildSpec, NativeChannel, NativeGrant, ObjectType, OwnedMem,
-            OwnedObject, WaitMode, grant_slot, raw_recv, rights, signal_notification,
-            wait_notification,
+            NativeChannel, ObjectType, OwnedMem, OwnedObject, WaitMode, grant_slot, rights,
+            signal_notification, wait_notification,
         };
         use silica_pkg::app::SLOT_AUDIO;
         use silica_protocols::audio::mixer::{self, SampleFormat};
-        use silica_protocols::media::session::{self, Container, PixelFormat};
+        use silica_protocols::media::session::{Container, PixelFormat};
 
-        let Some(image) = load_media_decoder_elf() else {
-            warn!("silica player {id}: media-decoder.elf unavailable");
-            let _ = event_cb.send(PlayerEvent::Error("media-decoder unavailable".into()));
-            return;
-        };
-
-        let Some(ep) = OwnedObject::new(ObjectType::Endpoint, 0) else {
-            return;
-        };
-        let Some(fault_ep) = OwnedObject::new(ObjectType::Endpoint, 0) else {
-            return;
-        };
         let Some(wake) = OwnedObject::new(ObjectType::Notification, 0) else {
             return;
         };
-
-        let grants = [NativeGrant::lend(ep.slot(), rights::CALL)];
-        let spec = ChildSpec {
-            image: &image,
-            mem_bits: 26, // 64 MiB bounded Untyped sandbox
-            aspace_bits: 19,
-            space_bits: 10,
-            stack_bits: 18,
-            id: 0x51A0_0000 | (id as u64),
-            exit_ep: 0,
-            fault_ep: fault_ep.slot(),
-            grants: &grants,
-            args: [0; 8],
-            options: b"",
-        };
-        let Some(_child) = ChildProc::spawn(&spec) else {
-            let _ = event_cb.send(PlayerEvent::Error("media-decoder spawn failed".into()));
-            return;
+        let decoder = match crate::decoder::Decoder::start(26, &wake) {
+            Ok(decoder) => decoder,
+            Err(error) => {
+                let _ = event_cb.send(PlayerEvent::Error(format!(
+                    "media-decoder not started: {error}"
+                )));
+                return;
+            },
         };
 
         // Allocate caller-lent rings: 512 KiB bitstream, 16 MiB video pool (1080p triple-buf), 256 KiB audio.
@@ -202,7 +162,10 @@ fn run_player_worker(
             return;
         };
 
-        let mut client = session::Client::from(NativeChannel::new(ep.slot()));
+        let Some(mut client) = decoder.client() else {
+            let _ = event_cb.send(PlayerEvent::Error("media-decoder ended".into()));
+            return;
+        };
         let (Some(bs_cap), Some(vp_cap), Some(ar_cap), Some(wake_cap)) = (
             bs_mem.derive_frame(true),
             vp_mem.derive_frame(true),
@@ -267,10 +230,8 @@ fn run_player_worker(
         let mut eos_sent = false;
 
         while alive.load(Ordering::Acquire) {
-            // Check for kernel fault notification from the isolated decoder sandbox.
-            if raw_recv(fault_ep.slot(), WaitMode::Poll).is_some() {
-                warn!("silica player {id}: media-decoder sandbox faulted; isolating cleanly");
-                let _ = event_cb.send(PlayerEvent::Error("media-decoder sandbox faulted".into()));
+            if decoder.has_ended() {
+                let _ = event_cb.send(PlayerEvent::Error("media-decoder ended".into()));
                 break;
             }
 

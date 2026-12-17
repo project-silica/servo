@@ -15,7 +15,7 @@ pub enum Process {
     #[cfg(target_os = "silica")]
     SilicaIsolated {
         id: u32,
-        child: Option<silica_native::ChildProc>,
+        child: Option<(silica_native::ChildProc, silica_native::ChildWatch)>,
     },
 }
 

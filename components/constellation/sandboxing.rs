@@ -288,10 +288,10 @@ pub fn spawn_multiprocess(
     use std::sync::OnceLock;
 
     use ipc_channel::ipc::{IpcOneShotServer, IpcSender};
-    use ipc_channel::platform::silica::oneshot_server_endpoint;
+    use ipc_channel::platform::silica::{close_oneshot_server, oneshot_server_endpoint};
     use silica_native::{
-        grant_slot, inspect_slot, rights, sched_cap, sched_count, ChildProc, ChildSpecEx,
-        NativeGrant, ObjectType, PreparedImage,
+        grant_slot, inspect_slot, rights, sched_cap, sched_count, CapHandle,
+        ChildProc, ChildSpecEx, ChildWatch, NativeGrant, ObjectType, PreparedImage,
     };
     use silica_pkg::app::SLOT_LOADER;
 
@@ -310,12 +310,7 @@ pub fn spawn_multiprocess(
         .expect("Silica IPC one-shot server must own a kernel Endpoint.");
 
     let cached = CONTENT_IMAGE.get_or_init(|| {
-        let image = std::fs::read("/bundle/bin/servoshell")
-            .or_else(|_| {
-                let exe_path = env::current_exe()?;
-                std::fs::read(&exe_path)
-            })
-            .ok()?;
+        let image = std::fs::read("/bundle/bin/servoshell").ok()?;
         let prepared = PreparedImage::new(&image)?;
         let interp = load_silica_interp();
         Some(CachedContentImage { prepared, interp })
@@ -345,6 +340,16 @@ pub fn spawn_multiprocess(
     };
     let opts = format!("arg=--content-process arg={token}");
 
+    // A child that ends before it connects would leave `accept` waiting.
+    let server_sends = CapHandle::derive(ep_slot, rights::WRITE, 0).ok_or_else(|| {
+        ipc_channel::IpcError::Io(std::io::ErrorKind::OutOfMemory.into())
+    })?;
+    let watch = ChildWatch::new(move |end| {
+        log::warn!("Content process {id} ended: {end:?}");
+        close_oneshot_server(&server_sends);
+    })
+    .map_err(ipc_channel::IpcError::Io)?;
+
     let child = if let Some(img) = cached.as_ref() {
         let spec = ChildSpecEx {
             image: &[],
@@ -356,8 +361,8 @@ pub fn spawn_multiprocess(
             stack_bits: 20,  // 1 MiB main thread stack
             isolated: true,  // ASPACE_ISOLATED hardware isolation
             id: id as u64,
-            exit_ep: 0,
-            fault_ep: 0,
+            exit_ep: watch.endpoint(),
+            fault_ep: watch.endpoint(),
             sched_cap: sched_cap(0).unwrap_or(0),
             sched_extra: &extra_sched,
             grants: &grants[..grant_len],
@@ -366,21 +371,16 @@ pub fn spawn_multiprocess(
         };
         ChildProc::spawn_ex(&spec)
     } else {
-        None
-    };
+        Err(std::io::ErrorKind::NotFound.into())
+    }
+    .map_err(ipc_channel::IpcError::Io)?;
 
-    let Some(child) = child else {
-        return Err(ipc_channel::IpcError::Io(std::io::Error::other(
-            "Failed to spawn Silica ASPACE_ISOLATED content process",
-        )));
-    };
-
-    let (_receiver, sender) = server.accept().expect("Silica content process handshake failed.");
+    let (_receiver, sender) = server.accept()?;
     sender.send(content)?;
 
     Ok(crate::process_manager::Process::SilicaIsolated {
         id,
-        child: Some(child),
+        child: Some((child, watch)),
     })
 }
 

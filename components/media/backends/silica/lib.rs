@@ -12,6 +12,8 @@
 
 mod audio_sink;
 mod capture;
+#[cfg(target_os = "silica")]
+mod decoder;
 mod player;
 mod webrtc;
 

@@ -339,35 +339,16 @@ fn decode_audio_via_sandbox(data: &[u8]) -> Result<(u32, Vec<Vec<f32>>), AudioDe
     #[cfg(target_os = "silica")]
     {
         use media_ring::{AudioRing, BitstreamRing, VideoPool};
-        use silica_native::{ChildProc, ChildSpec, NativeGrant};
-        use silica_protocols::media::session::{self, Container, PixelFormat};
+        use silica_protocols::media::session::{Container, PixelFormat};
 
-        let image = crate::player::load_media_decoder_elf()
-            .ok_or_else(|| AudioDecoderError::Backend("media-decoder.elf not found".into()))?;
-        let ep = OwnedObject::new(ObjectType::Endpoint, 0)
-            .ok_or_else(|| AudioDecoderError::Backend("endpoint alloc failed".into()))?;
-        let grants = [NativeGrant::lend(ep.slot(), rights::CALL)];
-        let spec = ChildSpec {
-            image: &image,
-            mem_bits: 25, // 32 MiB sandbox budget
-            aspace_bits: 19,
-            space_bits: 10,
-            stack_bits: 18,
-            id: 0xA0D1_0001,
-            exit_ep: 0,
-            fault_ep: 0,
-            grants: &grants,
-            args: [0; 8],
-            options: b"",
-        };
-        let _child = ChildProc::spawn(&spec)
-            .ok_or_else(|| AudioDecoderError::Backend("media-decoder spawn failed".into()))?;
+        let wake = OwnedObject::new(ObjectType::Notification, 0)
+            .ok_or(AudioDecoderError::StateChangeFailed)?;
+        let decoder = crate::decoder::Decoder::start(25, &wake)
+            .map_err(|e| AudioDecoderError::Backend(format!("media-decoder not started: {e}")))?;
 
         let bs_mem = OwnedMem::new(18).ok_or(AudioDecoderError::BufferReadFailed)?; // 256 KiB
         let vp_mem = OwnedMem::new(14).ok_or(AudioDecoderError::BufferReadFailed)?; // minimal unused video pool
         let ar_mem = OwnedMem::new(18).ok_or(AudioDecoderError::BufferReadFailed)?; // 256 KiB audio ring
-        let wake = OwnedObject::new(ObjectType::Notification, 0)
-            .ok_or(AudioDecoderError::StateChangeFailed)?;
 
         let bs_ring = unsafe { BitstreamRing::init(bs_mem.as_mut_ptr(), bs_mem.len()) }
             .ok_or(AudioDecoderError::BufferReadFailed)?;
@@ -378,7 +359,9 @@ fn decode_audio_via_sandbox(data: &[u8]) -> Result<(u32, Vec<Vec<f32>>), AudioDe
         let ar_ring = unsafe { AudioRing::init(ar_mem.as_mut_ptr(), ar_mem.len()) }
             .ok_or(AudioDecoderError::BufferReadFailed)?;
 
-        let mut client = session::Client::from(NativeChannel::new(ep.slot()));
+        let mut client = decoder
+            .client()
+            .ok_or_else(|| AudioDecoderError::Backend("media-decoder ended".into()))?;
         client
             .open(
                 Container::Auto,
