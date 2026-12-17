@@ -11,7 +11,7 @@ use std::marker::PhantomData;
 use std::sync::{mpsc, Arc, Mutex, PoisonError, Weak};
 use std::time::Instant;
 
-use silica_sdk::native::{rights, signal_notification, slots, wait_notification, CapHandle, MemoryWatch, WaitMode};
+use silica_sdk::native::{memory_available, rights, signal_notification, slots, wait_notification, CapHandle, MemoryWatch, WaitMode};
 use silica_sdk::surface::SIG_COMPOSITOR_RESTART;
 
 use super::window::Shared;
@@ -25,14 +25,22 @@ use crate::window::{CustomCursor as RootCustomCursor, CustomCursorSource, Theme,
 const SIG_END: u64 = 1 << 31;
 /// A thread of this program has something for the loop.
 const SIG_WAKE: u64 = 1 << 32;
-/// Free memory fell below [`LOW_MEMORY`].
+/// Free memory fell below the mark of [`low_memory`].
 const SIG_LOW_MEMORY: u64 = 1 << 33;
 /// First of the bits that say a window's frame is on screen.
 const FRAME_SHIFT: u64 = 48;
 /// Windows with a bit of their own; beyond them, windows share, and are at
 /// worst asked for a frame early.
 const FRAME_BITS: u64 = 16;
-const LOW_MEMORY: u64 = 16 * 1024 * 1024;
+
+/// When to warn of low memory: with a quarter left of what the program has at
+/// its start. What is let go of then is let go of on the event loop's time,
+/// while a page that starts at once two video decoders (each a process of
+/// its own memory) and compiles its shaders asks for that much without
+/// waiting: an eighth was found too little.
+fn low_memory() -> u64 {
+    (memory_available() / 4).max(16 * 1024 * 1024)
+}
 
 /// Wakes the loop from any thread.
 pub(super) struct Waker {
@@ -77,7 +85,7 @@ impl<T: 'static> EventLoop<T> {
             },
             sender,
             receiver,
-            memory: MemoryWatch::new(LOW_MEMORY, SIG_LOW_MEMORY),
+            memory: MemoryWatch::new(low_memory(), SIG_LOW_MEMORY),
         })
     }
 

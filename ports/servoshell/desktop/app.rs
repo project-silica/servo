@@ -213,6 +213,12 @@ impl ApplicationHandler<AppEvent> for App {
         event_loop.set_control_flow(ControlFlow::Wait);
     }
 
+    fn memory_warning(&mut self, _: &ActiveEventLoop) {
+        if let AppState::Running(state) = &self.state {
+            state.servo().release_memory();
+        }
+    }
+
     fn user_event(&mut self, event_loop: &ActiveEventLoop, app_event: AppEvent) {
         let AppState::Running(state) = &self.state else {
             return;

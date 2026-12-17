@@ -529,6 +529,10 @@ pub struct Constellation<STF, SWF> {
     /// only when this transitions 0→1 (acquire) or N→0 (release).
     screen_wake_lock_count: u32,
 
+    /// How many pages in either direction of a `WebView`'s session history stay alive, when
+    /// that is less than the preference says: memory ran short with more than this.
+    history_pages_memory_holds: usize,
+
     /// Provider for OS-level screen wake lock acquisition and release.
     wake_lock_provider: Box<dyn WakeLockDelegate>,
 
@@ -781,6 +785,7 @@ where
                     hard_fail,
                     active_media_session: None,
                     screen_wake_lock_count: 0,
+                    history_pages_memory_holds: usize::MAX,
                     wake_lock_provider: state.wake_lock_provider,
                     #[cfg(feature = "multiprocess")]
                     broken_image_icon_data: broken_image_icon_data.clone(),
@@ -1567,6 +1572,9 @@ where
             },
             EmbedderToConstellationMessage::StoreCacheToDisk(sender) => {
                 self.public_resource_threads.store_cache_to_disk(sender);
+            },
+            EmbedderToConstellationMessage::ReleaseMemory => {
+                self.handle_release_memory();
             },
         }
     }
@@ -6073,13 +6081,47 @@ where
         })
     }
 
+    /// Give back what can be made or fetched again: the pages of the session histories, which are
+    /// loaded again when someone returns to them, what scripts no longer reach, and the responses
+    /// in the memory caches. From now on only half as many pages of a history stay alive as did
+    /// when memory ran short.
+    #[servo_tracing::instrument(skip_all)]
+    fn handle_release_memory(&mut self) {
+        let alive = self
+            .webviews
+            .values()
+            .map(|webview| {
+                let history = &webview.session_history;
+                let past = history.past.iter().filter_map(|diff| diff.alive_old_pipeline());
+                let future = history.future.iter().filter_map(|diff| diff.alive_new_pipeline());
+                past.count().max(future.count())
+            })
+            .max()
+            .unwrap_or_default();
+
+        let webview_ids: Vec<_> = self.webviews.keys().copied().collect();
+        let holds = self.history_pages_memory_holds;
+        self.history_pages_memory_holds = 0;
+        for webview_id in webview_ids {
+            self.trim_history(webview_id);
+        }
+        self.history_pages_memory_holds = if alive == 0 { holds } else { alive / 2 };
+
+        for event_loop in self.event_loops() {
+            let _ = event_loop.send(ScriptThreadMessage::TriggerGarbageCollection);
+        }
+        self.public_resource_threads.release_memory();
+        self.private_resource_threads.release_memory();
+    }
+
     #[servo_tracing::instrument(skip_all)]
     fn trim_history(&mut self, webview_id: WebViewId) {
         let pipelines_to_evict = {
             let Some(webview) = self.webviews.get_mut(&webview_id) else {
                 return warn!("Not trimming history for non-existent WebView ({webview_id:}");
             };
-            let history_length = pref!(session_history_max_length) as usize;
+            let history_length = (pref!(session_history_max_length) as usize)
+                .min(self.history_pages_memory_holds);
 
             // The past is stored with older entries at the front.
             // We reverse the iter so that newer entries are at the front and then
