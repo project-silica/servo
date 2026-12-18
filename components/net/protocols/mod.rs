@@ -23,10 +23,12 @@ use url::Position;
 use crate::fetch::methods::{DoneChannel, FetchContext, RangeRequestBounds, fetch};
 
 mod blob;
+mod chrome;
 mod data;
 mod file;
 
 use blob::BlobProtocolHander;
+use chrome::ChromeProtocolHandler;
 use data::DataProtocolHander;
 use file::FileProtocolHander;
 
@@ -97,6 +99,10 @@ impl ProtocolRegistry {
         registry
             .register("file", FileProtocolHander::default())
             .expect("Infallible");
+        // `chrome` is the browser's own: no one else may register it.
+        registry
+            .handlers
+            .insert("chrome".into(), Box::new(ChromeProtocolHandler::default()));
         registry
     }
 

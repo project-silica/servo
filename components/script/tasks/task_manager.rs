@@ -145,6 +145,7 @@ impl TaskManager {
     task_source_functions!(self, functional_task_source, Functional);
     task_source_functions!(self, gamepad_task_source, Gamepad);
     task_source_functions!(self, geolocation_task_source, Geolocation);
+    task_source_functions!(self, idle_task_source, IdleTask);
     task_source_functions!(self, media_element_task_source, MediaElement);
     task_source_functions!(
         self,

@@ -227,6 +227,9 @@ pub struct Preferences {
     pub dom_storage_manager_api_enabled: bool,
     // feature: ServiceWorker | #36538 | Web/API/Service_Worker_API
     pub dom_serviceworker_enabled: bool,
+    /// `caches`, `CacheStorage` and `Cache` of the Service Worker spec, which windows and
+    /// workers have without service workers.
+    pub dom_cache_storage_enabled: bool,
     pub dom_serviceworker_timeout_seconds: u64,
     // feature: SharedWorker | #7458 | Web/API/SharedWorker
     pub dom_sharedworker_enabled: bool,
@@ -509,6 +512,7 @@ impl Preferences {
             dom_sanitizer_enabled: false,
             dom_script_asynch: false,
             dom_storage_manager_api_enabled: false,
+            dom_cache_storage_enabled: true,
             dom_serviceworker_enabled: false,
             dom_serviceworker_timeout_seconds: 60,
             dom_sharedworker_enabled: true,
@@ -732,9 +736,7 @@ impl UserAgentPlatform {
                 )
             },
             UserAgentPlatform::Desktop if cfg!(target_os = "silica") => {
-                format!(
-                    "Mozilla/5.0 (Silica {ARCH}; rv:153.0) Servo/{SERVO_VERSION} Firefox/153.0"
-                )
+                format!("Mozilla/5.0 (Silica {ARCH}; rv:153.0) Servo/{SERVO_VERSION} Firefox/153.0")
             },
             UserAgentPlatform::Desktop => {
                 format!(

@@ -417,6 +417,10 @@ struct Worker {
     first: bool,
     /// The element knows that it can play.
     ready: bool,
+    /// Paused with what it shows: its decoder ended, and starts again where
+    /// it is when it plays or seeks. A page holds many paused elements (sounds
+    /// it plays now and then): none of them holds a decoder's memory.
+    parked: bool,
     seek: Option<f64>,
     ended: bool,
     /// When the last frame shown ends.
@@ -457,6 +461,7 @@ impl Worker {
             },
             first: true,
             ready: false,
+            parked: false,
             seek: None,
             ended: false,
             shown_to_us: 0.,
@@ -504,6 +509,12 @@ impl Worker {
                 self.rest();
                 return Ok(None);
             }
+            if self.parked {
+                if settings.paused && self.seek.is_none() {
+                    return Ok(None);
+                }
+                self.parked = false;
+            }
             let mut session = match self.session.take() {
                 Some(session) => session,
                 None if self.fetch == Fetch::Runs && self.input.range().is_empty() => {
@@ -514,6 +525,10 @@ impl Worker {
             match self.advance(&mut session) {
                 Err(End::Decoder) if self.decoder_bits < DECODER_BITS_MAX => self.decoder_bits += 1,
                 Err(end) => return Err(end),
+                Ok(_) if settings.paused && self.ready && !self.first => {
+                    self.park();
+                    return Ok(None);
+                },
                 Ok(due) => {
                     self.session = Some(session);
                     return Ok(due);
@@ -537,6 +552,21 @@ impl Worker {
             self.fetch = Fetch::Stopped { missed: true };
             self.input.restart(0);
         }
+    }
+
+    /// Paused, and the element has what it shows: the decoder ends, and with
+    /// it the memory it held; fetching stops until it is needed again.
+    fn park(&mut self) {
+        self.clock.run(false);
+        if let Some(sound) = &mut self.sound {
+            sound.flush();
+        }
+        self.session = None;
+        if self.fetch == Fetch::Runs {
+            self.tell(PlayerEvent::EnoughData);
+            self.fetch = Fetch::Stopped { missed: false };
+        }
+        self.parked = true;
     }
 
     fn obey(&mut self, command: Command) -> Result<(), End> {

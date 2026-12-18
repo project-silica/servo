@@ -52,6 +52,8 @@ pub(crate) enum TaskSourceName {
     Gamepad,
     /// <https://www.w3.org/TR/geolocation/#dfn-geolocation-task-source>
     Geolocation,
+    /// <https://w3c.github.io/requestidlecallback/#dfn-idle-task-source>
+    IdleTask,
     /// <https://w3c.github.io/IntersectionObserver/#intersectionobserver-task-source>
     IntersectionObserver,
     /// <https://storage.spec.whatwg.org/#storage-task-source>
@@ -89,6 +91,7 @@ impl From<TaskSourceName> for ScriptThreadEventCategory {
             TaskSourceName::WebSocket => ScriptThreadEventCategory::WebSocketEvent,
             TaskSourceName::Timer => ScriptThreadEventCategory::TimerEvent,
             TaskSourceName::Gamepad => ScriptThreadEventCategory::InputEvent,
+            TaskSourceName::IdleTask => ScriptThreadEventCategory::ScriptEvent,
             TaskSourceName::IntersectionObserver => ScriptThreadEventCategory::ScriptEvent,
             TaskSourceName::Storage => ScriptThreadEventCategory::ScriptEvent,
             TaskSourceName::WebGPU => ScriptThreadEventCategory::ScriptEvent,

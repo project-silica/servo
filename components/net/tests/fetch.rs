@@ -1621,3 +1621,95 @@ fn test_fetch_request_intercepted() {
         "The status_message was not set correctly!"
     );
 }
+
+/// Fetch a self-signed server, post its certificate to `chrome:allowcert` with
+/// `secret` as the certificate error page does, and fetch it again.
+fn allowcert_and_fetch_again(secret: u32) -> Response {
+    use base64::Engine;
+    use base64::engine::general_purpose;
+
+    let handler =
+        move |_: HyperRequest<Incoming>,
+              response: &mut HyperResponse<BoxBody<Bytes, hyper::Error>>| {
+            *response.body_mut() = make_body(b"Yay!".to_vec());
+        };
+    let (server, url) = make_ssl_server(handler);
+    let url = UrlWithBlobClaim::from_url_without_having_claimed_blob(
+        ServoUrl::parse(&url.url().as_str().replacen("http:", "https:", 1)).unwrap(),
+    );
+    let mut context = new_fetch_context(None, None, None);
+    let page = |url: &UrlWithBlobClaim| {
+        let mut request =
+            RequestBuilder::new(Some(TEST_WEBVIEW_ID), url.clone(), Referrer::NoReferrer)
+                .origin(url.origin())
+                .policy_container(Default::default())
+                .build();
+        request.local_urls_only = false;
+        request
+    };
+
+    let response = fetch_with_context(page(&url), &mut context);
+    let certificate = match response.get_network_error() {
+        Some(NetworkError::SslValidation(_, bytes)) => bytes.clone(),
+        other => panic!("a self-signed certificate is not rejected: {other:?}"),
+    };
+
+    // What the certificate error page sends when its button is pressed.
+    let body = format!(
+        "{}&{}",
+        secret,
+        general_purpose::STANDARD_NO_PAD.encode(&certificate)
+    );
+    let allow = UrlWithBlobClaim::from_url_without_having_claimed_blob(
+        ServoUrl::parse("chrome:allowcert").unwrap(),
+    );
+    let request = RequestBuilder::new(Some(TEST_WEBVIEW_ID), allow.clone(), Referrer::NoReferrer)
+        .method(Method::POST)
+        // An `XMLHttpRequest`'s.
+        .mode(RequestMode::CorsMode)
+        .body(Some(net_traits::request::create_request_body_with_content(
+            body,
+        )))
+        // The error page is a document of the page's own origin.
+        .client(net_traits::request::RequestClient {
+            preloaded_resources: Default::default(),
+            policy_container: Default::default(),
+            origin: net_traits::request::Origin::Origin(url.origin()),
+            is_nested_browsing_context: false,
+            insecure_requests_policy: net_traits::request::InsecureRequestsPolicy::DoNotUpgrade,
+            upgrade_insecure_navigations_set: Default::default(),
+            has_trustworthy_ancestor_origin: false,
+            network_partition_key: None,
+        })
+        .origin(url.origin())
+        .policy_container(Default::default())
+        .build();
+    let _ = fetch_with_context(request, &mut context);
+
+    let response = fetch_with_context(page(&url), &mut context);
+    server.close();
+    response
+}
+
+#[test]
+fn test_allowcert_lets_a_rejected_certificate_through() {
+    let response = allowcert_and_fetch_again(*net_traits::PRIVILEGED_SECRET);
+    assert!(
+        response.get_network_error().is_none(),
+        "the allowed certificate is still rejected: {:?}",
+        response.get_network_error()
+    );
+}
+
+#[test]
+fn test_allowcert_without_the_secret_changes_nothing() {
+    let response = allowcert_and_fetch_again(net_traits::PRIVILEGED_SECRET.wrapping_add(1));
+    assert!(
+        matches!(
+            response.get_network_error(),
+            Some(NetworkError::SslValidation(..))
+        ),
+        "a page without the secret allowed a certificate: {:?}",
+        response.get_network_error()
+    );
+}
