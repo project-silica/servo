@@ -391,7 +391,7 @@ pub(crate) fn Fetch(
     // NOTE:   We already get the global object as an argument
     let mut request_builder =
         request_init_from_request(request).client(global.request_client(None));
-    request_builder.retain_response_for_cache = pref!(dom_serviceworker_enabled) &&
+    request_builder.retain_response_for_cache = pref!(dom_cache_storage_enabled) &&
         (global.is_secure_context() || global.origin().immutable().is_potentially_trustworthy());
 
     // Step 6. If globalObject is a ServiceWorkerGlobalScope object, then set request’s

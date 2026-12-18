@@ -6,7 +6,7 @@
 //! resulting from a [fetch operation](https://fetch.spec.whatwg.org/#concept-fetch)
 use std::sync::atomic::AtomicBool;
 
-use http::HeaderMap;
+use http::{HeaderMap, HeaderName};
 use hyper_serde::Serde;
 use malloc_size_of_derive::MallocSizeOf;
 use parking_lot::Mutex;
@@ -18,6 +18,9 @@ use tokio::sync::watch;
 
 use crate::fetch::headers::extract_mime_type_as_mime;
 use crate::http_status::HttpStatus;
+use crate::policy_container::EmbedderPolicyValue;
+use crate::pub_domains::is_schemelessly_same_site;
+use crate::request::{Origin, RequestClient};
 use crate::resource_fetch_timing::{ResourceFetchTimingContainer, ResourceTimingType};
 use crate::{
     FetchMetadata, FilteredMetadata, Metadata, NetworkError, ReferrerPolicy, ResourceFetchTiming,
@@ -78,6 +81,9 @@ pub(crate) fn opaque_response_body()
                         ResponseBody::Done(bytes) => Ok(GenericSharedMemory::from_bytes(bytes)),
                         ResponseBody::Empty => Ok(GenericSharedMemory::from_vec(Vec::new())),
                         ResponseBody::Receiving(_) => Err(NetworkError::LoadCancelled),
+                        ResponseBody::Streamed => Err(NetworkError::ResourceLoadError(
+                            "The body was passed on as it arrived and was not kept".to_owned(),
+                        )),
                     },
                     Err(error) => Err(error.clone()),
                 },
@@ -471,5 +477,137 @@ impl Response {
                 )
             })
         }
+    }
+}
+
+/// <https://fetch.spec.whatwg.org/#cross-origin-resource-policy-check>
+///
+/// This is obtained from [cross_origin_resource_policy_check]
+#[derive(Debug, PartialEq)]
+pub enum CrossOriginResourcePolicy {
+    Allowed,
+    Blocked,
+}
+
+pub enum ForNavigation {
+    Yes,
+    No,
+}
+
+/// <https://fetch.spec.whatwg.org/#cross-origin-resource-policy-check>
+pub fn cross_origin_resource_policy_check(
+    origin: &Origin,
+    request_client: &RequestClient,
+    response: &Response,
+    for_navigation: ForNavigation,
+) -> CrossOriginResourcePolicy {
+    // Step 1. Set forNavigation to false if it is not given.
+    //
+    // That's the default value of the enum
+
+    // Step 2. Let embedderPolicy be settingsObject’s policy container’s embedder policy.
+    let embedder_policy = &request_client.policy_container.embedder_policy;
+
+    // Step 3. If the cross-origin resource policy internal check with origin, "unsafe-none",
+    // response, and forNavigation returns blocked, then return blocked.
+    if cross_origin_resource_policy_internal_check(
+        origin,
+        EmbedderPolicyValue::UnsafeNone,
+        response,
+        &for_navigation,
+    ) == CrossOriginResourcePolicy::Blocked
+    {
+        return CrossOriginResourcePolicy::Blocked;
+    }
+
+    // TODO Step 4. If the cross-origin resource policy internal check with origin,
+    // embedderPolicy’s report only value, response, and forNavigation returns blocked, then queue
+    // a cross-origin embedder policy CORP violation report with response, settingsObject,
+    // destination, and true.
+
+    // Step 5. If the cross-origin resource policy internal check with origin, embedderPolicy’s
+    // value, response, and forNavigation returns allowed, then return allowed.
+    if cross_origin_resource_policy_internal_check(
+        origin,
+        embedder_policy.value,
+        response,
+        &for_navigation,
+    ) == CrossOriginResourcePolicy::Allowed
+    {
+        return CrossOriginResourcePolicy::Allowed;
+    }
+
+    // TODO Step 6. Queue a cross-origin embedder policy CORP violation report with response,
+    // settingsObject, destination, and false.
+
+    // Step 7. Return blocked.
+    CrossOriginResourcePolicy::Blocked
+}
+
+/// <https://fetch.spec.whatwg.org/#cross-origin-resource-policy-internal-check>
+fn cross_origin_resource_policy_internal_check(
+    origin: &Origin,
+    embedder_policy_value: EmbedderPolicyValue,
+    response: &Response,
+    for_navigation: &ForNavigation,
+) -> CrossOriginResourcePolicy {
+    // Step 1. If forNavigation is true and embedderPolicyValue is "unsafe-none", then return allowed.
+    if let ForNavigation::Yes = for_navigation &&
+        let EmbedderPolicyValue::UnsafeNone = embedder_policy_value
+    {
+        return CrossOriginResourcePolicy::Allowed;
+    }
+
+    // Step 2. Let policy be the result of getting `Cross-Origin-Resource-Policy` from response’s header list.
+    let policy = response
+        .headers
+        .get(HeaderName::from_static("cross-origin-resource-policy"))
+        .and_then(|h| h.to_str().ok());
+
+    // Step 3. If policy is neither `same-origin`, `same-site`, nor `cross-origin`, then set policy to null.
+    let policy = policy
+        .filter(|&s| s == "same-origin" || s == "same-site" || s == "cross-origin")
+        // Step 4. If policy is null, then switch on embedderPolicyValue:
+        .or(match embedder_policy_value {
+            // Do nothing.
+            EmbedderPolicyValue::UnsafeNone => None,
+            // Set policy to `same-origin`.
+            EmbedderPolicyValue::RequireCorp => Some("same-origin"),
+        });
+
+    // Step 5. Switch on policy:
+    match policy {
+        Some("same-origin") => {
+            // If origin is same origin with response’s URL’s origin, then return allowed.
+            if let Origin::Origin(request_origin) = origin &&
+                response
+                    .url()
+                    .is_some_and(|url| request_origin == &url.origin())
+            {
+                return CrossOriginResourcePolicy::Allowed;
+            }
+
+            // Otherwise, return blocked.
+            CrossOriginResourcePolicy::Blocked
+        },
+        Some("same-site") => {
+            if let Some(response_url) = response.url() {
+                // If all of the following are true
+                // origin is schemelessly same site with response’s URL’s origin
+                // origin’s scheme is "https" or response’s URL’s scheme is not "https"
+                if let Origin::Origin(request_origin) = origin &&
+                    is_schemelessly_same_site(request_origin, &response_url.origin()) &&
+                    (request_origin.scheme() == Some("https") ||
+                        response_url.scheme() != "https")
+                {
+                    return CrossOriginResourcePolicy::Allowed;
+                }
+            }
+            // Otherwise, return blocked.
+            CrossOriginResourcePolicy::Blocked
+        },
+        // null / 'cross-origin'
+        // Return allowed.
+        _ => CrossOriginResourcePolicy::Allowed,
     }
 }
