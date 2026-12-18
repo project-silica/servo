@@ -26,9 +26,7 @@ use servo_url::ServoUrl;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{self, TlsAcceptor};
 
-use crate::async_runtime::{
-    async_runtime_initialized, init_async_runtime, spawn_blocking_task, spawn_task,
-};
+use crate::async_runtime::{init_async_runtime, spawn_blocking_task, spawn_task};
 pub use crate::hosts::replace_host_table;
 
 static CRT_FILE: &[u8] = include_bytes!("tests/self_signed_certificate_for_testing.crt");
@@ -37,14 +35,20 @@ static PEM_FILE: &[u8] = include_bytes!("tests/privatekey_for_testing.key");
 static ASYNC_RUNTIME: LazyLock<Arc<Mutex<Box<dyn AsyncRuntime>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(init_async_runtime())));
 
+/// Starts the one async runtime that every test in the process shares, and keeps it for
+/// the life of the process. A test must not start one of its own: the runtime's handle
+/// is set once per process, so a runtime that a test shuts down when it ends leaves every
+/// later test's tasks with nothing to run them.
+pub fn start_shared_async_runtime() {
+    LazyLock::force(&ASYNC_RUNTIME);
+}
+
 pub fn create_embedder_proxy() -> EmbedderProxy {
     create_generic_embedder_proxy::<EmbedderMsg>()
 }
 
 pub fn create_generic_embedder_proxy<T>() -> GenericEmbedderProxy<T> {
-    if !async_runtime_initialized() {
-        let _init = ASYNC_RUNTIME.clone();
-    }
+    start_shared_async_runtime();
     let (sender, _) = unbounded();
     let event_loop_waker = || {
         struct DummyEventLoopWaker {}
@@ -88,9 +92,7 @@ where
         + Sync
         + 'static,
 {
-    if !async_runtime_initialized() {
-        let _ = &*ASYNC_RUNTIME;
-    }
+    start_shared_async_runtime();
     let handler = Arc::new(handler);
 
     let listener = StdTcpListener::bind("0.0.0.0:0").unwrap();
@@ -183,9 +185,7 @@ where
         + Sync
         + 'static,
 {
-    if !async_runtime_initialized() {
-        let _ = &*ASYNC_RUNTIME;
-    }
+    start_shared_async_runtime();
     let handler = Arc::new(handler);
     let listener = StdTcpListener::bind("[::0]:0").unwrap();
     listener.set_nonblocking(true).unwrap();
