@@ -1485,6 +1485,15 @@ impl ScriptThread {
         self.maybe_fulfill_font_ready_promises(cx);
         self.maybe_resolve_pending_screenshot_readiness_requests(cx);
 
+        // Every task this event loop had has run: an idle period for the windows
+        // whose pages asked for idle callbacks.
+        // <https://w3c.github.io/requestidlecallback/#start-an-idle-period-algorithm>
+        for (_, document) in self.documents.borrow().iter() {
+            if document.is_fully_active() {
+                document.window().start_an_idle_period();
+            }
+        }
+
         // This must happen last to detect if any change above makes a rendering update necessary.
         self.maybe_schedule_rendering_opportunity_after_ipc_message(
             cx.no_gc(),

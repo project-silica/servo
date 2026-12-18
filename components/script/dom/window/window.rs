@@ -6,7 +6,7 @@
 
 use std::borrow::ToOwned;
 use std::cell::{Cell, RefCell, RefMut};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::collections::hash_map::Entry;
 use std::default::Default;
 use std::ffi::c_void;
@@ -116,8 +116,11 @@ use webrender_api::units::{
 };
 
 use crate::dom::StatelessWorkletThreadPool;
-use crate::dom::bindings::callback::RootedCallback;
+use crate::dom::bindings::callback::{ExceptionHandling, RootedCallback, TracedCallback};
 use crate::dom::bindings::codegen::Bindings::AnimationFrameProviderBinding::FrameRequestCallback;
+use crate::dom::bindings::codegen::Bindings::RequestIdleCallbackBinding::{
+    IdleRequestCallback, IdleRequestOptions,
+};
 use crate::dom::bindings::codegen::Bindings::DocumentBinding::{
     DocumentMethods, DocumentReadyState, NamedPropertyValue,
 };
@@ -168,6 +171,7 @@ use crate::dom::fetchlaterresult::FetchLaterResult;
 use crate::dom::geolocation::Geolocation;
 use crate::dom::globalscope::GlobalScope;
 use crate::dom::history::History;
+use crate::dom::idledeadline::IdleDeadline;
 use crate::dom::html::htmlcollection::{CollectionFilter, HTMLCollection};
 use crate::dom::html::htmliframeelement::HTMLIFrameElement;
 use crate::dom::idbfactory::IDBFactory;
@@ -528,9 +532,152 @@ pub(crate) struct Window {
 
     /// <https://html.spec.whatwg.org/multipage/#close-watcher-manager>
     close_watcher_manager: CloseWatcherManager,
+
+    /// <https://w3c.github.io/requestidlecallback/#dfn-list-of-idle-request-callbacks>
+    idle_request_callbacks: DomRefCell<VecDeque<(u32, TracedCallback<IdleRequestCallback>)>>,
+
+    /// <https://w3c.github.io/requestidlecallback/#dfn-list-of-runnable-idle-callbacks>
+    runnable_idle_callbacks: DomRefCell<VecDeque<(u32, TracedCallback<IdleRequestCallback>)>>,
+
+    /// <https://w3c.github.io/requestidlecallback/#dfn-idle-callback-identifier>
+    idle_callback_identifier: Cell<u32>,
+
+    /// The deadline of the last idle period this window started. The next one
+    /// starts after it, so that a callback which asks again from inside an idle
+    /// period runs in the next one, not at once again.
+    #[no_trace]
+    idle_period_deadline: Cell<Option<CrossProcessInstant>>,
+
+    /// Whether an "invoke idle callbacks" task is queued, or a timer that
+    /// starts the next idle period is set.
+    idle_period_pending: Cell<bool>,
 }
 
 impl Window {
+    /// <https://w3c.github.io/requestidlecallback/#start-an-idle-period-algorithm>
+    ///
+    /// Called when this window's event loop has run every task it had: the
+    /// idle period lasts until the next timer is due, the next frame if
+    /// animation frame callbacks wait for one, and at most 50 ms.
+    pub(crate) fn start_an_idle_period(&self) {
+        if self.idle_period_pending.get() ||
+            (self.idle_request_callbacks.borrow().is_empty() &&
+                self.runnable_idle_callbacks.borrow().is_empty())
+        {
+            return;
+        }
+
+        // Step 1. Optionally, if the user agent determines the idle period should be
+        // delayed, return from this algorithm.
+        // A new idle period starts after the last one's deadline.
+        let now = CrossProcessInstant::now();
+        if let Some(previous) = self.idle_period_deadline.get() &&
+            now < previous
+        {
+            self.idle_period_pending.set(true);
+            let window = Trusted::new(self);
+            let wait = (previous - now).whole_milliseconds() + 1;
+            self.upcast::<GlobalScope>().run_steps_after_a_timeout(
+                DOMString::from_static("idle-period"),
+                wait as i64,
+                move |_cx, _global| {
+                    let window = window.root();
+                    window.idle_period_pending.set(false);
+                    window.start_an_idle_period();
+                },
+            );
+            return;
+        }
+
+        let mut length = std::time::Duration::from_millis(50);
+        if let Some(next_timer) = self.with_timers(|timers| timers.time_until_next_timer()) {
+            length = length.min(next_timer);
+        }
+        if self.Document().has_active_request_animation_frame_callbacks() {
+            length = length.min(std::time::Duration::from_micros(16_667));
+        }
+        let deadline = now +
+            time::Duration::try_from(length).unwrap_or(time::Duration::milliseconds(50));
+        self.idle_period_deadline.set(Some(deadline));
+
+        // Step 2-5. Append all entries from the list of idle request callbacks to the
+        // list of runnable idle callbacks, preserving order, and clear the former.
+        let pending = std::mem::take(&mut *self.idle_request_callbacks.borrow_mut());
+        self.runnable_idle_callbacks.borrow_mut().extend(pending);
+
+        // Step 6. Queue a task on the queue associated with the idle-task task source,
+        // which performs the steps defined in the invoke idle callbacks algorithm with
+        // window and getDeadline as parameters.
+        self.queue_invoke_idle_callbacks(deadline);
+    }
+
+    fn queue_invoke_idle_callbacks(&self, deadline: CrossProcessInstant) {
+        self.idle_period_pending.set(true);
+        let window = Trusted::new(self);
+        self.as_global_scope()
+            .task_manager()
+            .idle_task_source()
+            .queue(task!(invoke_idle_callbacks: move |cx| {
+                window.root().invoke_idle_callbacks(cx, deadline);
+            }));
+    }
+
+    /// <https://w3c.github.io/requestidlecallback/#invoke-idle-callbacks-algorithm>
+    fn invoke_idle_callbacks(&self, cx: &mut JSContext, deadline: CrossProcessInstant) {
+        self.idle_period_pending.set(false);
+        // Step 1. If the user-agent believes it should end the idle period early due to
+        // newly scheduled high-priority work, return from the algorithm.
+        // Step 2. Let now be the current time.
+        // Step 3. If now is less than the result of calling getDeadline:
+        if CrossProcessInstant::now() >= deadline {
+            // Step 4. Otherwise, if either list is not empty, start an idle period:
+            // the script thread starts one when its event loop next runs out of tasks.
+            return;
+        }
+        // Step 3.1. Pop the top callback from window's list of runnable idle callbacks.
+        let Some((_, callback)) = self.runnable_idle_callbacks.borrow_mut().pop_front() else {
+            return;
+        };
+        // Step 3.2. Let deadlineArg be a new IdleDeadline whose [get deadline time
+        // algorithm] is getDeadline.
+        let deadline_arg = IdleDeadline::new(cx, self.as_global_scope(), deadline, false);
+        // Step 3.3. Call callback with deadlineArg as its argument. If an uncaught
+        // runtime script error occurs, then report the exception.
+        let _ = callback.Call__(cx, &deadline_arg, ExceptionHandling::Report);
+        // Step 3.4. If window's list of runnable idle callbacks is not empty, queue a
+        // task which performs the steps in the invoke idle callbacks algorithm with
+        // getDeadline and window as a parameters and return from this algorithm.
+        if !self.runnable_idle_callbacks.borrow().is_empty() {
+            self.queue_invoke_idle_callbacks(deadline);
+        }
+    }
+
+    /// <https://w3c.github.io/requestidlecallback/#invoke-idle-callback-timeout-algorithm>
+    fn invoke_idle_callback_timeout(&self, cx: &mut JSContext, handle: u32) {
+        // Step 1. Let callback be the result of finding the entry in window's list of
+        // idle request callbacks or the list of runnable idle callbacks that is
+        // associated with the value given by the handle argument.
+        // Step 2.1. If callback is not undefined, remove callback from both lists.
+        let take = |list: &DomRefCell<VecDeque<(u32, TracedCallback<IdleRequestCallback>)>>| {
+            let mut list = list.borrow_mut();
+            let index = list.iter().position(|(entry, _)| *entry == handle)?;
+            list.remove(index).map(|(_, callback)| callback)
+        };
+        let Some(callback) =
+            take(&self.idle_request_callbacks).or_else(|| take(&self.runnable_idle_callbacks))
+        else {
+            return;
+        };
+        // Step 2.2. Let now be the current time.
+        // Step 2.3. Let deadlineArg be a new IdleDeadline whose [get deadline time
+        // algorithm] returns now and whose timeout is true.
+        let deadline_arg =
+            IdleDeadline::new(cx, self.as_global_scope(), CrossProcessInstant::now(), true);
+        // Step 2.4. Call callback with deadlineArg as its argument. If an uncaught
+        // runtime script error occurs, then report the exception.
+        let _ = callback.Call__(cx, &deadline_arg, ExceptionHandling::Report);
+    }
+
     pub(crate) fn script_thread(&self) -> Rc<ScriptThread> {
         Weak::upgrade(&self.weak_script_thread)
             .expect("Weak reference should always be upgradable when a ScriptThread is running")
@@ -2006,6 +2153,62 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
         let doc = self.Document();
         doc.cancel_animation_frame(ident);
         Ok(())
+    }
+
+    /// <https://w3c.github.io/requestidlecallback/#the-requestidlecallback-method>
+    fn RequestIdleCallback(
+        &self,
+        callback: RootedCallback<IdleRequestCallback>,
+        options: &IdleRequestOptions,
+    ) -> u32 {
+        // Step 1. Let window be this Window object.
+        // Step 2. Increment the window's idle callback identifier by one.
+        let handle = self.idle_callback_identifier.get().wrapping_add(1);
+        self.idle_callback_identifier.set(handle);
+
+        // Step 3. Let handle be the current value of window's idle callback identifier.
+        // Step 4. Push callback to the end of window's list of idle request callbacks,
+        // associated with handle.
+        self.idle_request_callbacks
+            .borrow_mut()
+            .push_back((handle, callback.to_traced()));
+
+        // Step 5. Return handle and then continue running this algorithm asynchronously.
+        // Step 6. If the timeout property is present in options and has a positive value:
+        if let Some(timeout) = options.timeout.filter(|timeout| *timeout > 0) {
+            let window = Trusted::new(self);
+            // Step 6.1-6.3. Wait for timeout milliseconds, after the callbacks posted
+            // with earlier ends of their timeouts.
+            self.upcast::<GlobalScope>().run_steps_after_a_timeout(
+                DOMString::from_static("requestIdleCallback"),
+                i64::from(timeout),
+                move |_cx, global| {
+                    // Step 6.4. Queue a task on the queue associated with the idle-task
+                    // task source, which performs the invoke idle callback timeout
+                    // algorithm, passing handle and window as arguments.
+                    global
+                        .task_manager()
+                        .idle_task_source()
+                        .queue(task!(invoke_idle_callback_timeout: move |cx| {
+                            window.root().invoke_idle_callback_timeout(cx, handle);
+                        }));
+                },
+            );
+        }
+        handle
+    }
+
+    /// <https://w3c.github.io/requestidlecallback/#the-cancelidlecallback-method>
+    fn CancelIdleCallback(&self, handle: u32) {
+        // Step 2. Find the entry in either the window's list of idle request callbacks
+        // or list of runnable idle callbacks that is associated with the value handle.
+        // Step 3. If there is such an entry, remove it from both lists.
+        self.idle_request_callbacks
+            .borrow_mut()
+            .retain(|(entry, _)| *entry != handle);
+        self.runnable_idle_callbacks
+            .borrow_mut()
+            .retain(|(entry, _)| *entry != handle);
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-window-postmessage>
@@ -4404,6 +4607,11 @@ impl Window {
                 UserActivationTimestamp::PositiveInfinity,
             ),
             close_watcher_manager: CloseWatcherManager::new(),
+            idle_request_callbacks: Default::default(),
+            runnable_idle_callbacks: Default::default(),
+            idle_callback_identifier: Cell::new(0),
+            idle_period_deadline: Cell::new(None),
+            idle_period_pending: Cell::new(false),
         });
 
         WindowBinding::Wrap::<crate::DomTypeHolder>(cx, &origin, win)
