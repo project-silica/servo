@@ -3872,6 +3872,10 @@ impl ScriptThread {
             ))
             .unwrap();
 
+        // The new document is the one shown now: the embedder shows its favicon,
+        // none yet, instead of the one of the document before it.
+        document.notify_embedder_favicon();
+
         // Notify devtools that a new script global exists.
         #[cfg(feature = "devtools")]
         {
