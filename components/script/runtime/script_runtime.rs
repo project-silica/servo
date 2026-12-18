@@ -548,6 +548,12 @@ struct RuntimeCallbackData {
     script_thread: Option<Weak<ScriptThread>>,
 }
 
+/// The stack every worker and worklet thread asks for. SpiderMonkey may use 1 MiB of a
+/// thread's stack, counted from where the stack begins, and stops a script that goes
+/// deeper with "too much recursion"; the rest is room for the native frames around the
+/// engine. A thread with less than that would fault before the engine's check is reached.
+pub(crate) const JS_THREAD_STACK_SIZE: usize = 2 * 1024 * 1024;
+
 #[derive(JSTraceable, MallocSizeOf)]
 pub(crate) struct Runtime {
     #[ignore_malloc_size_of = "Type from mozjs"]

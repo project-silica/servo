@@ -22,7 +22,7 @@ use crate::dom::sharedworkerglobalscope::{
 #[cfg(feature = "webgpu")]
 use crate::dom::webgpu::identityhub::IdentityHub;
 use crate::event_loop::timers::OneshotTimers;
-use crate::runtime::script_runtime::ThreadSafeJSContext;
+use crate::runtime::script_runtime::{JS_THREAD_STACK_SIZE, ThreadSafeJSContext};
 use crate::sharedworker_manager::SharedWorkerEvent;
 
 pub(crate) struct SharedWorkerThreadControl {
@@ -258,6 +258,7 @@ impl SharedWorkerThread {
         let thread_sender = sender.clone();
         let join_handle = thread::Builder::new()
             .name(format!("SWW:{}", start.creation.url.debug_compact()))
+            .stack_size(JS_THREAD_STACK_SIZE)
             .spawn(move || {
                 let _finished = ThreadFinished {
                     worker_id,
