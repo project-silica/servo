@@ -4,17 +4,14 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::{io, mem, str};
+use std::{mem, str};
 
-use base64::Engine as _;
-use base64::engine::general_purpose;
 use bytes::Bytes;
 use content_security_policy as csp;
 use embedder_traits::resources::{self, Resource};
 use headers::{AccessControlExposeHeaders, ContentType, HeaderMapExt};
 use http::header::{self, HeaderMap, HeaderName, RANGE};
 use http::{HeaderValue, Method, StatusCode};
-use ipc_channel::ipc;
 use log::{debug, trace, warn};
 use malloc_size_of_derive::MallocSizeOf;
 use mime::{self, Mime};
@@ -23,10 +20,10 @@ use net_traits::filemanager_thread::{FileTokenCheck, RelativePos};
 use net_traits::http_status::HttpStatus;
 use net_traits::policy_container::PolicyContainer;
 use net_traits::request::{
-    BodyChunkRequest, BodyChunkResponse, CredentialsMode, Destination, Initiator,
-    InsecureRequestsPolicy, InternalRequest, Origin, ParserMetadata, RedirectMode, Referrer,
-    Request, RequestBody, RequestId, RequestMode, ResponseTainting, UpgradeInsecureNavigations,
-    is_cors_safelisted_method, is_cors_safelisted_request_header,
+    CredentialsMode, Destination, Initiator, InsecureRequestsPolicy, InternalRequest, Origin,
+    ParserMetadata, RedirectMode, Referrer, Request, RequestBody, RequestId, RequestMode,
+    ResponseTainting, UpgradeInsecureNavigations, is_cors_safelisted_method,
+    is_cors_safelisted_request_header,
 };
 use net_traits::response::{Response, ResponseBody, ResponseType, TerminationReason};
 use net_traits::{
@@ -37,7 +34,6 @@ use net_traits::{
 use parking_lot::Mutex;
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use rustc_hash::FxHashMap;
-use rustls_pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::CallbackSetter;
 use servo_base::id::PipelineId;
@@ -1058,68 +1054,6 @@ fn create_about_memory(url: ServoUrl, timing_type: ResourceTimingType) -> Respon
     response
 }
 
-/// Handle a request from the user interface to ignore validation errors for a certificate.
-fn handle_allowcert_request(request: &mut Request, context: &FetchContext) -> io::Result<()> {
-    let error = |string| Err(io::Error::other(string));
-
-    let body = match request.body.as_mut() {
-        Some(body) => body,
-        None => return error("No body found"),
-    };
-
-    let stream = body.clone_stream();
-    let mut stream = stream.lock();
-    let (body_chan, body_port) = ipc::channel().unwrap();
-    let Some(chunk_requester) = stream.as_mut() else {
-        log::error!(
-            "Could not connect to the request body stream because it has already been closed."
-        );
-        return Err(std::io::Error::other("Could not send BodyChunkRequest"));
-    };
-    chunk_requester
-        .send(BodyChunkRequest::Connect(body_chan))
-        .map_err(|error| {
-            log::error!(
-                "Could not connect to the request body stream because it has already been closed: {error}"
-            );
-            std::io::Error::other("Could not connect to request body stream")
-        })?;
-    chunk_requester
-        .send(BodyChunkRequest::Chunk)
-        .map_err(|error| {
-            log::error!(
-                "Could not request the first request body chunk because the body stream has already been closed: {error}"
-            );
-            std::io::Error::other("Could not request request body chunk")
-        })?;
-    let body_bytes = match body_port.recv().ok() {
-        Some(BodyChunkResponse::Chunk(bytes)) => bytes,
-        _ => return error("Certificate not sent in a single chunk"),
-    };
-
-    let split_idx = match body_bytes.iter().position(|b| *b == b'&') {
-        Some(split_idx) => split_idx,
-        None => return error("Could not find ampersand in data"),
-    };
-    let (secret, cert_base64) = body_bytes.split_at(split_idx);
-
-    let secret = str::from_utf8(secret).ok().and_then(|s| s.parse().ok());
-    if secret != Some(*net_traits::PRIVILEGED_SECRET) {
-        return error("Invalid secret sent. Ignoring request");
-    }
-
-    let cert_bytes = match general_purpose::STANDARD_NO_PAD.decode(&cert_base64[1..]) {
-        Ok(bytes) => bytes,
-        Err(_) => return error("Could not decode certificate base64"),
-    };
-
-    context
-        .state
-        .override_manager
-        .add_override(&CertificateDer::from_slice(&cert_bytes).into_owned());
-    Ok(())
-}
-
 /// [Scheme fetch](https://fetch.spec.whatwg.org#scheme-fetch)
 async fn scheme_fetch(
     fetch_params: &mut FetchParams,
@@ -1140,13 +1074,6 @@ async fn scheme_fetch(
         },
         "about" if url_and_blob_lock.path() == "memory" => {
             create_about_memory(url_and_blob_lock.url(), request.timing_type())
-        },
-
-        "chrome" if url_and_blob_lock.path() == "allowcert" => {
-            if let Err(error) = handle_allowcert_request(request, context) {
-                warn!("Could not handle allowcert request: {error}");
-            }
-            create_blank_reply(url_and_blob_lock.url(), request.timing_type())
         },
 
         "http" | "https" => {
