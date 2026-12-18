@@ -12,9 +12,9 @@ use http::{HeaderValue, Method, StatusCode};
 use http_body_util::combinators::BoxBody;
 use hyper::body::Incoming;
 use hyper::{Request as HyperRequest, Response as HyperResponse};
-use net::async_runtime::{self, spawn_task};
+use net::async_runtime::spawn_task;
 use net::http_cache::CacheKey;
-use net::test_util::{make_body, make_server};
+use net::test_util::{make_body, make_server, start_shared_async_runtime};
 use net_traits::request::{CacheMode, Referrer, RequestBuilder};
 use net_traits::response::ResponseBody;
 use parking_lot::Mutex;
@@ -25,7 +25,7 @@ use crate::{fetch_with_context, new_fetch_context_with_cache};
 
 #[test]
 fn simple_disk_restore() {
-    let _runtime = async_runtime::init_async_runtime();
+    start_shared_async_runtime();
     let disk_cache_folder = tempfile::tempdir().unwrap();
     let disk_cache_path = disk_cache_folder.path().to_owned();
 
