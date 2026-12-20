@@ -95,7 +95,7 @@
 +            $(NULL)
 +        ifneq (,$(CARGO_FEATURE_JIT))
 +            CONFIGURE_FLAGS += --enable-wasm-simd
-+            ifneq (,$(findstring x86_64,$(TARGET)))
++            ifneq (,$(findstring amd64,$(TARGET)))
 +                CONFIGURE_FLAGS += --enable-wasm-avx
 +            endif
 +        endif

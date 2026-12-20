@@ -8,7 +8,7 @@ on:
 
 jobs:
   check-silica:
-    name: Build & Verify Servo for x86_64-unknown-silica
+    name: Verify Servo inputs for amd64-projectsilica-silica
     runs-on: ubuntu-26.04
     steps:
       - name: Checkout servo
@@ -32,5 +32,4 @@ jobs:
           test -f servo/silica-app.toml
           grep -q 'id = "servo"' servo/silica-app.toml
           grep -q 'silica-gpu' servo/silica-app.toml
-          ! grep -q 'home:rw' servo/silica-app.toml
-          ! grep -q 'session:control' servo/silica-app.toml
+          if grep -Eq 'home:rw|session:control' servo/silica-app.toml; then exit 1; fi

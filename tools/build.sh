@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Native Silica OS build & packaging script for Servo (`project-silica/servo`).
 #
-# Builds the dynamic PIE `servoshell` binary for `x86_64-unknown-silica` against
+# Builds the dynamic PIE `servoshell` binary for `amd64-projectsilica-silica` against
 # the Silica LLVM/mlibc sysroot and Mesa Zink/Venus GPU stack, verifies ELF target
 # purity (PT_INTERP=/lib/ld.so, ET_DYN, zero Linux/glibc deps), and optionally
 # signs `target/bundles/servo.pkg` via `pkgmake`.
@@ -31,7 +31,7 @@ for arg in "$@"; do
   esac
 done
 
-TARGET="x86_64-unknown-silica"
+TARGET="amd64-projectsilica-silica"
 SYSROOT="${SILICA_SYSROOT:-$WS/target/sysroot-$TARGET}"
 LLVM_BIN="${SILICA_LLVM_BIN:-$WS/target/llvm-silica/bin}"
 CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$WS/target/servo-target}"
