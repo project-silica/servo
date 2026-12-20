@@ -1,21 +1,11 @@
 [target.aarch64-linux-android]
 linker = "aarch64-linux-android30-clang"
 
-[target.x86_64-unknown-silica]
+[target.amd64-projectsilica-silica]
 rustflags = [
-  "-C", "target-cpu=x86-64-v3",
   "-C", "target-feature=-crt-static",
   "-C", "link-arg=--dynamic-linker=ld-silica.so",
 ]
-
-[target.armv7-linux-androideabi]
-linker = "armv7a-linux-androideabi30-clang"
-
-[target.armv-linux-androideabi]
-linker = "armv7a-linux-androideabi30-clang"
-
-[target.i686-linux-android]
-linker = "i686-linux-android30-clang"
 
 [target.x86_64-linux-android]
 linker = "x86_64-linux-android30-clang"
@@ -24,9 +14,6 @@ linker = "x86_64-linux-android30-clang"
 linker = "lld-link.exe"
 
 [target.x86_64-uwp-windows-msvc]
-linker = "lld-link.exe"
-
-[target.i686-pc-windows-msvc]
 linker = "lld-link.exe"
 
 [target.aarch64-pc-windows-msvc]
@@ -61,20 +48,20 @@ CXX_x86_64_pc_windows_msvc = "clang-cl.exe"
 CC_aarch64_pc_windows_msvc = "clang-cl.exe"
 CXX_aarch64_pc_windows_msvc = "clang-cl.exe"
 
-# Native x86_64-unknown-silica cross-build (zero hardcoded host paths, zero Linux shims).
-CC_x86_64_unknown_silica = { value = "../target/llvm-silica/bin/clang", relative = true }
-CXX_x86_64_unknown_silica = { value = "../target/llvm-silica/bin/clang++", relative = true }
-AR_x86_64_unknown_silica = { value = "../target/llvm-silica/bin/llvm-ar", relative = true }
-RANLIB_x86_64_unknown_silica = { value = "../target/llvm-silica/bin/llvm-ranlib", relative = true }
-CXXSTDLIB_x86_64_unknown_silica = "c++"
+# Native amd64-projectsilica-silica cross-build (zero hardcoded host paths, zero Linux shims).
+CC_amd64_projectsilica_silica = { value = "../target/llvm-silica/bin/clang", relative = true }
+CXX_amd64_projectsilica_silica = { value = "../target/llvm-silica/bin/clang++", relative = true }
+AR_amd64_projectsilica_silica = { value = "../target/llvm-silica/bin/llvm-ar", relative = true }
+RANLIB_amd64_projectsilica_silica = { value = "../target/llvm-silica/bin/llvm-ranlib", relative = true }
+CXXSTDLIB_amd64_projectsilica_silica = "c++"
 # bindgen must parse headers with the compiler that builds them.
 LIBCLANG_PATH = { value = "../target/llvm-silica/lib", relative = true }
 CLANG_PATH = { value = "../target/llvm-silica/bin/clang", relative = true }
-SILICA_SYSROOT = { value = "../target/sysroot-x86_64-unknown-silica", relative = true }
+SILICA_SYSROOT = { value = "../target/sysroot-amd64-projectsilica-silica", relative = true }
 SILICA_GPU_DIST = { value = "../target/gpu-dist", relative = true }
-CMAKE_TOOLCHAIN_FILE_x86_64_unknown_silica = { value = "../llvm-project/silica/cmake/silica-x86_64.cmake", relative = true }
-CFLAGS_x86_64_unknown_silica = "--target=x86_64-unknown-silica -march=x86-64-v3 -fPIC"
-CXXFLAGS_x86_64_unknown_silica = "--target=x86_64-unknown-silica -march=x86-64-v3 -fPIC"
+CMAKE_TOOLCHAIN_FILE_amd64_projectsilica_silica = { value = "../llvm-project/silica/cmake/silica-amd64.cmake", relative = true }
+CFLAGS_amd64_projectsilica_silica = "--target=amd64-projectsilica-silica -fPIC"
+CXXFLAGS_amd64_projectsilica_silica = "--target=amd64-projectsilica-silica -fPIC"
 
 [build]
 rustc-wrapper = ""
