@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+
 use std::future::{Future, ready};
 use std::io;
 use std::pin::Pin;
@@ -20,8 +21,6 @@ use rustls_pki_types::CertificateDer;
 use crate::fetch::methods::{DoneChannel, FetchContext};
 use crate::protocols::ProtocolHandler;
 
-/// The browser's own `chrome:` URLs, which its user interface pages use to
-/// ask it for privileged operations. They never reach the network.
 #[derive(Default)]
 pub struct ChromeProtocolHandler {}
 
@@ -50,19 +49,15 @@ impl ProtocolHandler for ChromeProtocolHandler {
         Box::pin(ready(response))
     }
 
-    /// The certificate error page, a document of the https origin that
-    /// failed, asks with `XMLHttpRequest`, whose requests are CORS requests.
     fn is_fetchable(&self) -> bool {
         true
     }
 
-    /// Requests from secure pages are not mixed content: they stay in the browser.
     fn is_secure(&self) -> bool {
         true
     }
 }
 
-/// Handle a request from the user interface to ignore validation errors for a certificate.
 fn handle_allowcert_request(request: &mut Request, context: &FetchContext) -> io::Result<()> {
     let error = |string| Err(io::Error::other(string));
 

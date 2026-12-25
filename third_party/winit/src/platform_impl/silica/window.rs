@@ -1,6 +1,3 @@
-//! A window: a `silica.ui.Surface` drawn on the GPU, with Silica's window
-//! header above the part the program draws.
-
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -26,17 +23,12 @@ use crate::keyboard::{ModifiersKeys, ModifiersState};
 use crate::platform_impl::Fullscreen;
 use crate::window::{self, CursorGrabMode, ImePurpose, Theme};
 
-/// Smallest header-and-all window the compositor may configure.
 const MIN_SIZE: (u32, u32) = (240, 160);
-/// Size of a window whose program did not ask for one, in logical pixels.
 const DEFAULT_SIZE: (f64, f64) = (800.0, 600.0);
-/// Largest list of dropped files read.
 const MAX_DROP_BYTES: usize = 1 << 20;
-/// Accessibility ids from here up belong to the header, below to the program.
 const HEADER_NODES: u32 = 0xFFFF_FF00;
 const UI_BUTTONS: u16 = 5;
 
-/// `silica_window_rect_t`.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(super) struct Rect {
@@ -46,37 +38,28 @@ pub(super) struct Rect {
     height: u32,
 }
 
-/// How a presented frame fared.
 pub(super) enum Presented {
     Shown,
     Resized,
     Gone,
 }
 
-/// What an image's memory is.
 #[derive(Clone, Copy)]
 pub(super) enum Memory {
-    /// A `silica.gpu.Buffer`, with the virtio format of its pixels.
     Gpu { format: u32 },
-    /// A frame of this program.
     Frame,
 }
 
-/// One image a graphics driver draws into.
 pub(super) struct Image {
-    /// Width, height and rows above the picture.
     size: (u32, u32, u32),
     stride: u32,
     memory: Memory,
     buffer: CapHandle,
     pixels: &'static mut [u32],
-    /// [`Inner::header_drawn`] when the header was last put into this image.
     header: u64,
 }
 
 impl Image {
-    /// `pixels` are the image's `top + height` rows, valid until the images
-    /// are released ([`Shared::release_images`]).
     pub(super) fn new(
         size: (u32, u32, u32),
         stride: u32,
@@ -90,10 +73,8 @@ impl Image {
 
 #[derive(Default)]
 struct Images {
-    /// Names the set (`0`: none yet).
     name: u64,
     images: Vec<Image>,
-    /// Which image each of the surface's two buffers is.
     slots: [Option<u32>; 2],
 }
 
@@ -104,7 +85,6 @@ enum Over {
     Content,
 }
 
-/// Everything of the header's picture that is not its hover and press state.
 #[derive(Clone, PartialEq, Eq)]
 struct Drawn {
     title: String,
@@ -116,7 +96,6 @@ struct Drawn {
     state: HeaderState,
 }
 
-/// What the program was last told, to say only what changed.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Told {
     size: PhysicalSize<u32>,
@@ -132,20 +111,16 @@ struct Inner {
     header: Header,
     pixels: Vec<u32>,
     drawn: Option<Drawn>,
-    /// Counts the pictures of the header.
     header_drawn: u64,
     decorated: bool,
     visible: bool,
     closed: bool,
     images: Images,
-    /// Serial of the configure the frame being drawn reflects.
     drawing_for: u64,
     frame_bit: u64,
-    /// A frame was presented and is not composited yet.
     frame_pending: bool,
     redraw: bool,
     told: Told,
-    /// Where the pointer is and which buttons the program saw go down.
     over: Over,
     pointer: (i32, i32),
     buttons: u32,
@@ -159,12 +134,9 @@ struct Inner {
     nodes: Vec<A11yNode>,
     actions: Option<ActionHandler>,
     queue: VecDeque<WindowEvent>,
-    /// Focus moved since [`Shared::poll`] last looked.
     focus_changed: bool,
 }
 
-// SAFETY: the surface's rings and frames are memory this window alone holds;
-// nothing in `Inner` is tied to the thread that made it.
 unsafe impl Send for Inner {}
 
 pub(crate) struct Shared {
@@ -183,11 +155,9 @@ impl Shared {
         self.id
     }
 
-    /// Take everything the compositor has sent since the last call.
     pub(super) fn poll(self: &Arc<Self>, frames_done: u64, restarted: bool) -> VecDeque<WindowEvent> {
         let mut w = self.lock();
         if restarted {
-            // Learn that the old compositor is gone first.
             w.follow();
             w.reconnect();
         }
@@ -199,15 +169,12 @@ impl Shared {
         let events = std::mem::take(&mut w.queue);
         drop(w);
         if gained {
-            // The clipboard is the focused window's to use.
             let me: Arc<dyn silica_sdk::clipboard::Clipboard> = self.clone();
             silica_sdk::clipboard::set_focused(Arc::downgrade(&me));
         }
         events
     }
 
-    /// The program asked to draw, and the last frame is on screen: note which
-    /// state of the window the new one reflects.
     pub(super) fn begin_frame(&self) -> bool {
         let mut w = self.lock();
         if !w.redraw || w.frame_pending || !w.surface.is_connected() {
@@ -218,13 +185,11 @@ impl Shared {
         true
     }
 
-    /// The program is about to be told something it may draw at once for.
     pub(super) fn begin_resize(&self) {
         let mut w = self.lock();
         w.drawing_for = w.surface.configured();
     }
 
-    /// Whether a frame can be drawn without waiting for anything.
     pub(super) fn wants_frame(&self) -> bool {
         let w = self.lock();
         w.redraw && !w.frame_pending && w.surface.is_connected()
@@ -234,7 +199,6 @@ impl Shared {
         theme(self.lock().surface.dark_theme())
     }
 
-    /// Ask the program to close this window.
     pub(super) fn ask_close(&self) {
         self.lock().queue.push_back(WindowEvent::CloseRequested);
     }
@@ -283,7 +247,6 @@ impl silica_sdk::clipboard::Clipboard for Shared {
 }
 
 impl Inner {
-    /// Height of the header in pixels: none on a fullscreen or bare window.
     fn top(&self) -> u32 {
         if self.decorated && self.surface.tile() != Tile::Fullscreen {
             Header::height(self.surface.scale_pct()).min(self.surface.height().saturating_sub(1))
@@ -292,7 +255,6 @@ impl Inner {
         }
     }
 
-    /// Size of what the program draws.
     fn content(&self) -> PhysicalSize<u32> {
         PhysicalSize::new(self.surface.width(), self.surface.height() - self.top())
     }
@@ -301,7 +263,6 @@ impl Inner {
         self.redraw = true;
     }
 
-    /// A new compositor is up: make the window again in it.
     fn reconnect(&mut self) {
         if self.closed || !self.visible || self.surface.is_connected() {
             return;
@@ -316,7 +277,6 @@ impl Inner {
         }
     }
 
-    /// Drain the compositor's events into the program's.
     fn follow(&mut self) {
         let mut events = Vec::new();
         self.surface.poll_events(&mut events);
@@ -332,7 +292,6 @@ impl Inner {
         self.apply_cursor();
     }
 
-    /// Say what changed about the window since the program was last told.
     fn sync(&mut self) {
         if !self.surface.is_connected() {
             return;
@@ -345,7 +304,6 @@ impl Inner {
         };
         let before = std::mem::replace(&mut self.told, now);
         if now.scale_pct != before.scale_pct {
-            // The compositor decides the size; what the program writes back is not used.
             let size = Arc::new(Mutex::new(now.size));
             self.queue.push_back(WindowEvent::ScaleFactorChanged {
                 scale_factor: f64::from(now.scale_pct) / 100.0,
@@ -365,13 +323,11 @@ impl Inner {
             self.queue.push_back(WindowEvent::Focused(now.focused));
             self.focus_changed = true;
         }
-        // Every configure is answered with a frame drawn for it.
         if self.surface.behind() {
             self.want_redraw();
         }
     }
 
-    /// Keyboard focus is gone: the releases will go elsewhere.
     fn release_keys(&mut self) {
         for usage in std::mem::take(&mut self.keys_down) {
             self.key(usage, false, false, 0, true);
@@ -416,8 +372,6 @@ impl Inner {
                     let (x, y) = UiEvent::wheel_120(dx, dy, dx_120, dy_120);
                     self.queue.push_back(WindowEvent::MouseWheel {
                         device_id: DEVICE,
-                        // Silica counts a turn to the right as positive, winit
-                        // the content moving to the right.
                         delta: MouseScrollDelta::LineDelta(-(x as f32) / 120.0, y as f32 / 120.0),
                         phase: TouchPhase::Moved,
                     });
@@ -457,7 +411,6 @@ impl Inner {
             UiEvent::ImeCancel => {
                 self.queue.push_back(WindowEvent::Ime(Ime::Preedit(String::new(), None)));
             },
-            // winit has no event for this.
             UiEvent::ImeDeleteSurrounding { .. } => {},
             UiEvent::DragEnter { x, y, .. } => {
                 self.pointer_at(x, y);
@@ -498,7 +451,6 @@ impl Inner {
         }
     }
 
-    /// Composed text: an input method's, or a dead key's.
     fn commit(&mut self, text: String) {
         if self.text_input.is_some() {
             self.queue.push_back(WindowEvent::Ime(Ime::Preedit(String::new(), None)));
@@ -555,8 +507,6 @@ impl Inner {
         });
     }
 
-    /// Which part of the window the pointer is over. While the program holds a
-    /// button down the pointer stays its, wherever it is.
     fn pointer_at(&mut self, x: i32, y: i32) {
         let top = self.top() as i32;
         self.enter(if self.buttons != 0 || y >= top { Over::Content } else { Over::Header });
@@ -586,7 +536,6 @@ impl Inner {
         if self.over == Over::Header {
             return self.header_event(ev);
         }
-        // Pressed on the header, released over the program: not its release.
         let bit = 1u32 << button.min(31);
         if !pressed && self.buttons & bit == 0 {
             return self.header_event(ev);
@@ -617,13 +566,11 @@ impl Inner {
             HeaderAction::Minimize => HeaderControl::Minimize,
             HeaderAction::Split => HeaderControl::Split,
             HeaderAction::Expand => HeaderControl::Expand,
-            // The program closes its window, or asks about unsaved work.
             HeaderAction::Close => return self.queue.push_back(WindowEvent::CloseRequested),
         };
         let _ = self.surface.activate(control);
     }
 
-    /// Draw the header if its picture changed, and tell the compositor where it is.
     fn draw_header(&mut self) {
         let top = self.top();
         self.surface.set_glass_height(top);
@@ -663,7 +610,6 @@ impl Inner {
         self.want_redraw();
     }
 
-    /// Give the compositor the accessibility tree: the header's nodes and the program's.
     fn push_nodes(&mut self) {
         let (scale, top) = (f64::from(self.surface.scale_pct()) / 100.0, self.top() as i32);
         let mut tree = Vec::new();
@@ -730,8 +676,6 @@ impl Inner {
             return Presented::Resized;
         }
         if !self.visible || !self.surface.is_connected() {
-            // Hidden, or between two compositors: there is nothing to show it on,
-            // and a frame is asked for when there is.
             return Presented::Shown;
         }
         let header_changed = image.header != drawn;
@@ -776,8 +720,6 @@ impl Inner {
         Presented::Shown
     }
 
-    /// The compositor did not take a frame. When it is gone the frame is drawn
-    /// again for the next one; when it is there, the window has changed since.
     fn refused(&mut self) -> Presented {
         self.want_redraw();
         if self.surface.is_connected() { Presented::Resized } else { Presented::Shown }
@@ -811,7 +753,6 @@ fn modifiers(mods: u8) -> ModifiersState {
     state
 }
 
-/// The local files a `text/uri-list` names.
 fn files(list: &[u8]) -> Vec<PathBuf> {
     let text = String::from_utf8_lossy(list);
     text.lines()
@@ -878,7 +819,6 @@ pub struct Window {
 impl Window {
     pub(crate) fn new(el: &ActiveEventLoop, attrs: window::WindowAttributes) -> Result<Self, error::OsError> {
         let slot = compositor_slot().ok_or_else(|| os_error!(OsError::NoCompositorGrant))?;
-        // Scale of the output a new window goes to.
         let monitors = MonitorHandle::all();
         let scale_pct = monitors.first().map_or(100, |m| m.scale_pct);
         let scale = f64::from(scale_pct) / 100.0;
@@ -896,8 +836,6 @@ impl Window {
         };
         let mut surface = NativeSurface::on(slot, spec, asked.width, asked.height + top);
         surface.set_gpu_drawn();
-        // The window exists from here on, and its size is the compositor's; it
-        // is on screen with its first frame.
         if !surface.connect() {
             return Err(os_error!(OsError::Refused));
         }
@@ -963,7 +901,6 @@ impl Window {
         f(self)
     }
 
-    /// Change the window, then let the event loop see what followed from it.
     fn change<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
         let result = {
             let mut w = self.shared.lock();
@@ -988,8 +925,6 @@ impl Window {
         MonitorHandle::all().into()
     }
 
-    /// The compositor does not say where a window is. Its scale tells the
-    /// output apart from those with another one.
     pub fn current_monitor(&self) -> Option<MonitorHandle> {
         let scale_pct = self.shared.lock().surface.scale_pct();
         let all = MonitorHandle::all();
@@ -1013,7 +948,6 @@ impl Window {
 
     pub fn pre_present_notify(&self) {}
 
-    /// The compositor forgets an unfinished dead key on the next key.
     pub fn reset_dead_keys(&self) {}
 
     pub fn inner_position(&self) -> Result<PhysicalPosition<i32>, NotSupportedError> {
@@ -1024,14 +958,12 @@ impl Window {
         Err(NotSupportedError::new())
     }
 
-    /// The compositor places windows.
     pub fn set_outer_position(&self, _position: Position) {}
 
     pub fn inner_size(&self) -> PhysicalSize<u32> {
         self.shared.lock().content()
     }
 
-    /// The compositor sizes windows: the size stays what it is.
     pub fn request_inner_size(&self, _size: Size) -> Option<PhysicalSize<u32>> {
         Some(self.inner_size())
     }
@@ -1041,7 +973,6 @@ impl Window {
         PhysicalSize::new(w.surface.width(), w.surface.height())
     }
 
-    /// A window says its smallest size when it is made.
     pub fn set_min_inner_size(&self, _: Option<Size>) {}
 
     pub fn set_max_inner_size(&self, _: Option<Size>) {}
@@ -1054,13 +985,10 @@ impl Window {
         self.change(|w| w.surface.set_title(title));
     }
 
-    /// Pixels are composited with their alpha, always.
     pub fn set_transparent(&self, _transparent: bool) {}
 
     pub fn set_blur(&self, _blur: bool) {}
 
-    /// A hidden window has no surface: it is in no switcher and takes no
-    /// input. It is made again when it is shown.
     pub fn set_visible(&self, visible: bool) {
         self.change(|w| {
             if std::mem::replace(&mut w.visible, visible) == visible {
@@ -1086,7 +1014,6 @@ impl Window {
 
     pub fn set_resize_increments(&self, _increments: Option<Size>) {}
 
-    /// The compositor sizes windows: every one can be resized.
     pub fn set_resizable(&self, _resizable: bool) {}
 
     pub fn is_resizable(&self) -> bool {
@@ -1101,7 +1028,6 @@ impl Window {
         self.shared.lock().surface.tile()
     }
 
-    /// Only the user restores a minimized window.
     pub fn set_minimized(&self, minimized: bool) {
         if minimized {
             self.set_tile(Tile::Minimized);
@@ -1143,7 +1069,6 @@ impl Window {
 
     pub fn set_window_level(&self, _level: window::WindowLevel) {}
 
-    /// A program's icon comes from its package.
     pub fn set_window_icon(&self, _window_icon: Option<crate::icon::Icon>) {}
 
     pub fn set_ime_cursor_area(&self, position: Position, size: Size) {
@@ -1171,7 +1096,6 @@ impl Window {
 
     pub fn set_ime_purpose(&self, _purpose: ImePurpose) {}
 
-    /// The user decides which window has focus.
     pub fn focus_window(&self) {}
 
     pub fn request_user_attention(&self, _request_type: Option<window::UserAttentionType>) {}
@@ -1181,7 +1105,6 @@ impl Window {
             if w.cursor != cursor {
                 w.cursor = cursor;
                 if matches!(w.cursor, Cursor::Custom(_)) {
-                    // The compositor's copy is of another image.
                     w.surface.set_cursor(Shape::Default);
                 }
             }
@@ -1205,7 +1128,6 @@ impl Window {
         self.change(|w| w.cursor_visible = visible);
     }
 
-    /// A window is moved by its header and resized by its edges.
     pub fn drag_window(&self) -> Result<(), error::ExternalError> {
         Err(error::ExternalError::NotSupported(NotSupportedError::new()))
     }
@@ -1245,12 +1167,10 @@ impl Window {
         w.surface.is_connected() && w.surface.focused()
     }
 
-    /// The theme is the desktop's.
     pub fn set_theme(&self, _theme: Option<Theme>) {}
 
     pub fn set_content_protected(&self, _protected: bool) {}
 
-    /// See [`crate::platform::silica::WindowExtSilica`].
     pub(crate) fn accessibility_publisher(&self) -> Box<dyn Fn(Vec<A11yNode>)> {
         let shared = Arc::downgrade(&self.shared);
         Box::new(move |nodes| {
@@ -1262,7 +1182,6 @@ impl Window {
         })
     }
 
-    /// See [`crate::platform::silica::WindowExtSilica`].
     pub(crate) fn set_accessibility_handler(&self, handler: ActionHandler) {
         self.shared.lock().actions = Some(handler);
     }

@@ -2,8 +2,6 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! `decodeAudioData`: a whole file is decoded in a decoder process.
-
 use media_ring::{AudioResampler, OUTPUT_SAMPLE_RATE_HZ};
 use servo_media_audio::decoder::{
     AudioDecoder, AudioDecoderCallbacks, AudioDecoderError, AudioDecoderOptions,
@@ -29,7 +27,6 @@ impl AudioDecoder for SilicaAudioDecoder {
             Ok(channels) => {
                 callbacks.ready(channels.len() as u32);
                 for (i, channel) in channels.into_iter().enumerate() {
-                    // Channels are told as bits.
                     callbacks.progress(Box::new(channel), 1 << i);
                 }
                 callbacks.eos();
@@ -45,7 +42,6 @@ impl From<Failed> for AudioDecoderError {
     }
 }
 
-/// The sound in `data`, a vector for each channel, at `rate`.
 fn decode(data: &[u8], rate: u32) -> Result<Vec<Vec<f32>>, AudioDecoderError> {
     let backend = |error: std::io::Error| AudioDecoderError::Backend(error.to_string());
     let wake = OwnedObject::new(ObjectType::Notification, 0)
@@ -68,7 +64,6 @@ fn decode(data: &[u8], rate: u32) -> Result<Vec<Vec<f32>>, AudioDecoderError> {
         if ends {
             session.input.set_eos(true);
         }
-        // Asked for first: all there was by then is read below.
         let status = session.status()?;
         let mut read = false;
         loop {
@@ -88,7 +83,6 @@ fn decode(data: &[u8], rate: u32) -> Result<Vec<Vec<f32>>, AudioDecoderError> {
                 }
             }
         }
-        // Pictures are of no interest, but the decoder has to get rid of them.
         let mut pixels = Vec::new();
         if status.info.width > 0 && session.frames.next_pts_us().is_none() {
             session.fit_frames(status.info.width, status.info.height)?;
@@ -112,7 +106,6 @@ fn decode(data: &[u8], rate: u32) -> Result<Vec<Vec<f32>>, AudioDecoderError> {
         }
     };
     let mut sides: Vec<_> = sides.into();
-    // One channel comes as two that are the same.
     sides.truncate((channels as usize).max(1));
     Ok(sides)
 }

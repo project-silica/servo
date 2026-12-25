@@ -1,10 +1,3 @@
-//! Silica: the session shows the dialog (`silica.session.Picker`) and gives the
-//! program the files the user chose, and nothing else. Each is given a path in
-//! the program's own file tree.
-//!
-//! The session decides where the dialog starts and what it says, so the
-//! directory, title and other hints are not used.
-
 use std::path::PathBuf;
 
 use silica_native::{grant_slot, inspect_slot, name_file, CapHandle, NativeChannel};
@@ -18,7 +11,6 @@ use super::{
 use crate::file_dialog::FileDialog;
 use crate::{oneshot, FileHandle};
 
-/// The session's picker, if the program's manifest asks for it.
 fn picker() -> Option<Client<NativeChannel, CapHandle>> {
     let slot = grant_slot(SLOT_PICKER);
     if inspect_slot(slot).is_none() {
@@ -35,8 +27,6 @@ fn path(cap: CapHandle, name: &str, is_dir: bool) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// The filters as the picker takes them: extensions with their dot. One that
-/// allows everything makes the whole list allow everything.
 fn extensions(dialog: &FileDialog) -> Vec<String> {
     let all = dialog.filters.iter().flat_map(|f| &f.extensions);
     if all.clone().any(|e| e.is_empty() || e == "*") {
@@ -46,8 +36,6 @@ fn extensions(dialog: &FileDialog) -> Vec<String> {
         .collect()
 }
 
-/// Run a dialog on a thread of its own: the call to the session returns when
-/// the user is done.
 fn in_background<T: Send + 'static>(
     run: impl FnOnce() -> Option<T> + Send + 'static,
 ) -> DialogFutureType<Option<T>> {
@@ -94,7 +82,6 @@ impl FolderPickerDialogImpl for FileDialog {
         path(picked.dir, picked.name, true)
     }
 
-    /// The session's dialog chooses one folder.
     fn pick_folders(self) -> Option<Vec<PathBuf>> {
         Some(vec![self.pick_folder()?])
     }

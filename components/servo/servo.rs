@@ -1293,10 +1293,6 @@ impl Servo {
         );
     }
 
-    /// Give back memory that can be filled again when it is needed: pages of the session history
-    /// that are not shown (they are loaded again when someone returns to them), what scripts no
-    /// longer reach, and cached responses, glyphs and images. For an embedder that learns that
-    /// memory is running out.
     pub fn release_memory(&self) {
         self.0
             .constellation_proxy
@@ -1613,8 +1609,6 @@ fn create_sandbox() {
 
 #[cfg(target_os = "silica")]
 fn create_sandbox() {
-    // Silica content processes are spawned in zero-authority `ASPACE_ISOLATED`
-    // address spaces with capability-restricted CapSpaces by the parent.
 }
 
 #[cfg(any(

@@ -66,16 +66,12 @@ pub struct CacheQueryOptions {
 /// <https://w3c.github.io/ServiceWorker/#dfn-relevant-request-response-list>
 pub type CacheHandle = GenericCallback<CacheOperation>;
 
-/// The response of an entry of a request response list.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct CachedResponse {
     pub response: Response,
-    /// <https://fetch.spec.whatwg.org/#concept-internal-response>: the body of an opaque
-    /// response, which stays with the network until it is read.
     pub opaque_body: Option<OpaqueResponseBody>,
 }
 
-/// <https://w3c.github.io/ServiceWorker/#dfn-cache-batch-operation>
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub enum CacheOperation {
     /// <https://w3c.github.io/ServiceWorker/#cache-keys>
@@ -84,21 +80,15 @@ pub enum CacheOperation {
         options: CacheQueryOptions,
         callback: GenericCallback<CacheOperationResponse>,
     },
-    /// <https://w3c.github.io/ServiceWorker/#cache-matchall>
     MatchAll {
         request: Option<Box<RequestBuilder>>,
         options: CacheQueryOptions,
         callback: GenericCallback<CacheOperationResponse>,
     },
-    /// Batch Cache Operations with one operation of type "put" for each entry, as
-    /// <https://w3c.github.io/ServiceWorker/#cache-put> and
-    /// <https://w3c.github.io/ServiceWorker/#cache-addAll> run it.
     Put {
         entries: Vec<(RequestBuilder, CachedResponse)>,
         callback: GenericCallback<CacheOperationResponse>,
     },
-    /// Batch Cache Operations with one operation of type "delete", as
-    /// <https://w3c.github.io/ServiceWorker/#cache-delete> runs it.
     Delete {
         request: Box<RequestBuilder>,
         options: CacheQueryOptions,
@@ -106,14 +96,10 @@ pub enum CacheOperation {
     },
 }
 
-/// The exception the parallel steps of a cache operation throw.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub enum CacheOperationError {
-    /// <https://webidl.spec.whatwg.org/#exceptiondef-typeerror>
     Type(String),
-    /// <https://webidl.spec.whatwg.org/#invalidstateerror>
     InvalidState(String),
-    /// <https://webidl.spec.whatwg.org/#operationerror>: the steps could not run.
     Operation(String),
 }
 
@@ -121,11 +107,9 @@ pub enum CacheOperationError {
 pub enum CacheOperationResponse {
     /// <https://w3c.github.io/ServiceWorker/#cache-keys>
     KeysResult(Result<Vec<RequestBuilder>, CacheOperationError>),
-    /// <https://w3c.github.io/ServiceWorker/#cache-matchall>
     MatchAllResult(Result<Vec<CachedResponse>, CacheOperationError>),
     /// <https://w3c.github.io/ServiceWorker/#cache-put>
     PutResult(Result<(), CacheOperationError>),
-    /// <https://w3c.github.io/ServiceWorker/#cache-delete>
     DeleteResult(Result<bool, CacheOperationError>),
 }
 
@@ -156,9 +140,7 @@ pub enum CacheStorageThreadMessage {
         origin: ImmutableOrigin,
         callback: GenericCallback<CacheStorageThreadResponse>,
     },
-    /// <https://w3c.github.io/ServiceWorker/#cache-storage-match>
     Match {
-        /// `options["cacheName"]`.
         cache_name: Option<String>,
         request: Box<RequestBuilder>,
         options: CacheQueryOptions,
@@ -175,7 +157,5 @@ pub enum CacheStorageThreadResponse {
     OpenCacheResult(Result<CacheHandle, String>),
     DeleteCacheResult(Result<bool, String>),
     CacheNames(Vec<String>),
-    /// <https://w3c.github.io/ServiceWorker/#cache-storage-match>: the responses that match
-    /// in the first cache that has one.
     MatchResult(Vec<CachedResponse>),
 }

@@ -2,9 +2,6 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! A `media-decoder` process: it holds nothing but the endpoint it serves
-//! `silica.media.Session` on, and ends with the value that started it.
-
 use std::sync::{Arc, Mutex, OnceLock};
 use std::{fs, io};
 
@@ -17,7 +14,6 @@ use silica_protocols::media::session;
 
 const IMAGE: &str = "/bundle/media-decoder.elf";
 
-/// The decoder's code, loaded once and shared by every decoder.
 fn image() -> io::Result<&'static PreparedImage> {
     static PREPARED: OnceLock<PreparedImage> = OnceLock::new();
     if let Some(image) = PREPARED.get() {
@@ -28,16 +24,12 @@ fn image() -> io::Result<&'static PreparedImage> {
 }
 
 pub(crate) struct Decoder {
-    /// The endpoint it serves; taken when it ends, which fails whatever call
-    /// still waits for it.
     service: Arc<Mutex<Option<OwnedObject>>>,
-    // Dropped in this order: the process, then who waits for its end.
     _child: ChildProc,
     _watch: ChildWatch,
 }
 
 impl Decoder {
-    /// Start one with `2^memory_bits` bytes. `wake` is signalled when it ends.
     pub(crate) fn start(memory_bits: u8, wake: &OwnedObject) -> io::Result<Self> {
         let image = image()?;
         let service = OwnedObject::new(ObjectType::Endpoint, 0).ok_or(io::ErrorKind::OutOfMemory)?;
@@ -50,7 +42,6 @@ impl Decoder {
             ends.lock().unwrap().take();
             signal_notification(wake.slot());
         })?;
-        // Its threads decode on every processor this program has time on.
         let sched_extra: Vec<u64> = (1..sched_count()).filter_map(sched_cap).collect();
         let child = ChildProc::spawn_ex(&ChildSpecEx {
             image: &[],
@@ -77,7 +68,6 @@ impl Decoder {
         })
     }
 
-    /// Calls to it, which fail once it has ended.
     pub(crate) fn client(&self) -> Option<session::Client<NativeChannel, CapHandle>> {
         let service = self.service.lock().unwrap();
         let calls = service.as_ref()?.derive(rights::CALL, 0)?;

@@ -35,10 +35,6 @@ static PEM_FILE: &[u8] = include_bytes!("tests/privatekey_for_testing.key");
 static ASYNC_RUNTIME: LazyLock<Arc<Mutex<Box<dyn AsyncRuntime>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(init_async_runtime())));
 
-/// Starts the one async runtime that every test in the process shares, and keeps it for
-/// the life of the process. A test must not start one of its own: the runtime's handle
-/// is set once per process, so a runtime that a test shuts down when it ends leaves every
-/// later test's tasks with nothing to run them.
 pub fn start_shared_async_runtime() {
     LazyLock::force(&ASYNC_RUNTIME);
 }

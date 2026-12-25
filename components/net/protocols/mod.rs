@@ -99,7 +99,6 @@ impl ProtocolRegistry {
         registry
             .register("file", FileProtocolHander::default())
             .expect("Infallible");
-        // `chrome` is the browser's own: no one else may register it.
         registry
             .handlers
             .insert("chrome".into(), Box::new(ChromeProtocolHandler::default()));

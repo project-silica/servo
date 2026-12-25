@@ -4,13 +4,6 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-//! Silica: connections (`silica.net.Tcp`) and datagrams (`silica.net.Udp`)
-//! over IPv4 and IPv6, through Silica's C library.
-//!
-//! What Silica's network does not have (raw and sequenced sockets, names in the
-//! file system, multicast, broadcast, out-of-band data) is not declared here,
-//! and the methods of `Socket` that need it do not exist on Silica.
-
 use std::cmp::min;
 use std::ffi::c_void;
 use std::io::{self, IoSlice};
@@ -44,7 +37,6 @@ pub(crate) type Bool = c_int;
 pub(crate) type Socket = OwnedFd;
 pub(crate) type RawSocket = RawFd;
 
-/// The outcome of a call that answers -1 when it fails.
 fn done(outcome: c_int) -> io::Result<c_int> {
     if outcome == -1 {
         Err(io::Error::last_os_error())
@@ -53,7 +45,6 @@ fn done(outcome: c_int) -> io::Result<c_int> {
     }
 }
 
-/// The outcome of a call that answers how many bytes it moved.
 fn moved(outcome: libc::ssize_t) -> io::Result<usize> {
     usize::try_from(outcome).map_err(|_| io::Error::last_os_error())
 }
@@ -76,9 +67,7 @@ pub struct MaybeUninitSlice<'a> {
     _lifetime: PhantomData<&'a mut [MaybeUninit<u8>]>,
 }
 
-// SAFETY: it is a `&mut [MaybeUninit<u8>]` in the form the C library takes.
 unsafe impl Send for MaybeUninitSlice<'_> {}
-// SAFETY: as above.
 unsafe impl Sync for MaybeUninitSlice<'_> {}
 
 impl<'a> MaybeUninitSlice<'a> {
@@ -93,12 +82,10 @@ impl<'a> MaybeUninitSlice<'a> {
     }
 
     pub(crate) fn as_slice(&self) -> &[MaybeUninit<u8>] {
-        // SAFETY: `new` made it of a slice borrowed for `'a`.
         unsafe { slice::from_raw_parts(self.vec.iov_base.cast(), self.vec.iov_len) }
     }
 
     pub(crate) fn as_mut_slice(&mut self) -> &mut [MaybeUninit<u8>] {
-        // SAFETY: `new` made it of a slice borrowed for `'a`, for writing.
         unsafe { slice::from_raw_parts_mut(self.vec.iov_base.cast(), self.vec.iov_len) }
     }
 }
@@ -131,7 +118,6 @@ pub(crate) fn msghdr_control_len(msg: &msghdr) -> usize {
 }
 
 pub(crate) unsafe fn socket_from_raw(socket: RawSocket) -> Socket {
-    // SAFETY: the caller gives the descriptor away.
     unsafe { Socket::from_raw_fd(socket) }
 }
 
@@ -144,21 +130,17 @@ pub(crate) fn socket_into_raw(socket: Socket) -> RawSocket {
 }
 
 pub(crate) fn socket(family: c_int, ty: c_int, protocol: c_int) -> io::Result<RawSocket> {
-    // SAFETY: no memory is passed.
     done(unsafe { libc::socket(family, ty, protocol) })
 }
 
 pub(crate) fn bind(fd: RawSocket, addr: &SockAddr) -> io::Result<()> {
-    // SAFETY: `addr` is an address of `addr.len()` bytes.
     done(unsafe { libc::bind(fd, addr.as_ptr().cast(), addr.len()) }).map(drop)
 }
 
 pub(crate) fn connect(fd: RawSocket, addr: &SockAddr) -> io::Result<()> {
-    // SAFETY: `addr` is an address of `addr.len()` bytes.
     done(unsafe { libc::connect(fd, addr.as_ptr().cast(), addr.len()) }).map(drop)
 }
 
-/// Waits for a connection in progress. `SO_ERROR` tells what became of it.
 pub(crate) fn poll_connect(socket: &crate::Socket, timeout: Duration) -> io::Result<()> {
     let start = Instant::now();
     let mut wait = libc::pollfd {
@@ -173,9 +155,7 @@ pub(crate) fn poll_connect(socket: &crate::Socket, timeout: Duration) -> io::Res
         else {
             return Err(io::ErrorKind::TimedOut.into());
         };
-        // Part of a millisecond is waited for as a whole one, not as none.
         let left = c_int::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(c_int::MAX);
-        // SAFETY: `wait` is one `pollfd`.
         if done(unsafe { libc::poll(&mut wait, 1, left) })? != 0 {
             return socket.take_error()?.map_or(Ok(()), Err);
         }
@@ -183,41 +163,34 @@ pub(crate) fn poll_connect(socket: &crate::Socket, timeout: Duration) -> io::Res
 }
 
 pub(crate) fn listen(fd: RawSocket, backlog: c_int) -> io::Result<()> {
-    // SAFETY: no memory is passed.
     done(unsafe { libc::listen(fd, backlog) }).map(drop)
 }
 
 pub(crate) fn accept(fd: RawSocket) -> io::Result<(RawSocket, SockAddr)> {
-    // SAFETY: `accept` writes the address and its length.
     unsafe { SockAddr::try_init(|storage, len| done(libc::accept(fd, storage.cast(), len))) }
 }
 
 pub(crate) fn getsockname(fd: RawSocket) -> io::Result<SockAddr> {
-    // SAFETY: `getsockname` writes the address and its length.
     unsafe { SockAddr::try_init(|storage, len| done(libc::getsockname(fd, storage.cast(), len))) }
         .map(|(_, addr)| addr)
 }
 
 pub(crate) fn getpeername(fd: RawSocket) -> io::Result<SockAddr> {
-    // SAFETY: `getpeername` writes the address and its length.
     unsafe { SockAddr::try_init(|storage, len| done(libc::getpeername(fd, storage.cast(), len))) }
         .map(|(_, addr)| addr)
 }
 
 pub(crate) fn try_clone(fd: RawSocket) -> io::Result<RawSocket> {
-    // SAFETY: no memory is passed.
     done(unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) })
 }
 
 #[cfg(feature = "all")]
 pub(crate) fn nonblocking(fd: RawSocket) -> io::Result<bool> {
-    // SAFETY: no memory is passed.
     done(unsafe { libc::fcntl(fd, libc::F_GETFL) }).map(|flags| flags & libc::O_NONBLOCK != 0)
 }
 
 pub(crate) fn set_nonblocking(fd: RawSocket, nonblocking: bool) -> io::Result<()> {
     let mut on = c_int::from(nonblocking);
-    // SAFETY: `FIONBIO` reads one `int`.
     done(unsafe { libc::ioctl(fd, libc::FIONBIO, &mut on) }).map(drop)
 }
 
@@ -227,12 +200,10 @@ pub(crate) fn shutdown(fd: RawSocket, how: Shutdown) -> io::Result<()> {
         Shutdown::Read => libc::SHUT_RD,
         Shutdown::Both => libc::SHUT_RDWR,
     };
-    // SAFETY: no memory is passed.
     done(unsafe { libc::shutdown(fd, how) }).map(drop)
 }
 
 pub(crate) fn recv(fd: RawSocket, buf: &mut [MaybeUninit<u8>], flags: c_int) -> io::Result<usize> {
-    // SAFETY: `buf` is `buf.len()` bytes for writing.
     moved(unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), flags) })
 }
 
@@ -242,8 +213,6 @@ pub(crate) fn recv_from(
     flags: c_int,
 ) -> io::Result<(usize, SockAddr)> {
     let (into, len) = (buf.as_mut_ptr().cast(), buf.len());
-    // SAFETY: `recvfrom` writes the address and its length; `into` is `len`
-    // bytes for writing.
     unsafe {
         SockAddr::try_init(|addr, addr_len| {
             moved(libc::recvfrom(fd, into, len, flags, addr.cast(), addr_len))
@@ -271,7 +240,6 @@ pub(crate) fn recv_from_vectored(
     flags: c_int,
 ) -> io::Result<(usize, RecvFlags, SockAddr)> {
     let mut msg = MsgHdrMut::new().with_buffers(bufs);
-    // SAFETY: `recvmsg` writes the address, and its length to `msg_namelen`.
     let (n, addr) = unsafe {
         SockAddr::try_init(|storage, len| {
             msg.inner.msg_name = storage.cast();
@@ -289,12 +257,10 @@ pub(crate) fn recvmsg(
     msg: &mut MsgHdrMut<'_, '_, '_>,
     flags: c_int,
 ) -> io::Result<usize> {
-    // SAFETY: a `MsgHdrMut` holds only buffers it borrows for writing.
     moved(unsafe { libc::recvmsg(fd, &mut msg.inner, flags) })
 }
 
 pub(crate) fn send(fd: RawSocket, buf: &[u8], flags: c_int) -> io::Result<usize> {
-    // SAFETY: `buf` is `buf.len()` bytes.
     moved(unsafe { libc::send(fd, buf.as_ptr().cast(), buf.len(), flags) })
 }
 
@@ -313,7 +279,6 @@ pub(crate) fn send_to(
     flags: c_int,
 ) -> io::Result<usize> {
     let (from, len) = (buf.as_ptr().cast(), buf.len());
-    // SAFETY: `from` is `len` bytes, and `addr` an address of `addr.len()`.
     moved(unsafe { libc::sendto(fd, from, len, flags, addr.as_ptr().cast(), addr.len()) })
 }
 
@@ -328,20 +293,16 @@ pub(crate) fn send_to_vectored(
 }
 
 pub(crate) fn sendmsg(fd: RawSocket, msg: &MsgHdr<'_, '_, '_>, flags: c_int) -> io::Result<usize> {
-    // SAFETY: a `MsgHdr` holds only buffers it borrows.
     moved(unsafe { libc::sendmsg(fd, &msg.inner, flags) })
 }
 
-/// A time limit of a socket; none is written as zero.
 pub(crate) fn timeout_opt(fd: RawSocket, opt: c_int, val: c_int) -> io::Result<Option<Duration>> {
-    // SAFETY: the options for time limits are a `timeval`.
     let limit: libc::timeval = unsafe { getsockopt(fd, opt, val)? };
     let limit = Duration::from_secs(limit.tv_sec as u64)
         + Duration::from_micros(limit.tv_usec as u64);
     Ok(Some(limit).filter(|limit| !limit.is_zero()))
 }
 
-/// Sets a time limit of a socket; none is written as zero.
 pub(crate) fn set_timeout_opt(
     fd: RawSocket,
     opt: c_int,
@@ -353,17 +314,14 @@ pub(crate) fn set_timeout_opt(
         tv_sec: libc::time_t::try_from(limit.as_secs()).unwrap_or(libc::time_t::MAX),
         tv_usec: libc::suseconds_t::from(limit.subsec_micros()),
     };
-    // A limit shorter than can be written is not the same as no limit.
     if duration.is_some_and(|d| !d.is_zero()) && limit.tv_sec == 0 && limit.tv_usec == 0 {
         limit.tv_usec = 1;
     }
-    // SAFETY: the options for time limits are a `timeval`.
     unsafe { setsockopt(fd, opt, val, limit) }
 }
 
 #[cfg(feature = "all")]
 pub(crate) fn tcp_keepalive_time(fd: RawSocket) -> io::Result<Duration> {
-    // SAFETY: `TCP_KEEPIDLE` is an `int`.
     let seconds: c_int = unsafe { getsockopt(fd, IPPROTO_TCP, libc::TCP_KEEPIDLE)? };
     Ok(Duration::from_secs(seconds as u64))
 }
@@ -382,25 +340,20 @@ pub(crate) fn set_tcp_keepalive(fd: RawSocket, keepalive: &TcpKeepalive) -> io::
     ];
     for (option, value) in options {
         if let Some(value) = value {
-            // SAFETY: each of the three is an `int`.
             unsafe { setsockopt(fd, IPPROTO_TCP, option, value)? }
         }
     }
     Ok(())
 }
 
-/// Caller must ensure `T` is the correct type for `opt` and `val`.
 pub(crate) unsafe fn getsockopt<T>(fd: RawSocket, opt: c_int, val: c_int) -> io::Result<T> {
     let mut payload = MaybeUninit::<T>::uninit();
     let mut len = size_of::<T>() as socklen_t;
-    // SAFETY: `payload` is `len` bytes for writing.
     done(unsafe { libc::getsockopt(fd, opt, val, payload.as_mut_ptr().cast(), &mut len) })?;
     debug_assert_eq!(len as usize, size_of::<T>());
-    // SAFETY: the caller chose the option's type, and `getsockopt` wrote it.
     Ok(unsafe { payload.assume_init() })
 }
 
-/// Caller must ensure `T` is the correct type for `opt` and `val`.
 pub(crate) unsafe fn setsockopt<T>(
     fd: RawSocket,
     opt: c_int,
@@ -408,7 +361,6 @@ pub(crate) unsafe fn setsockopt<T>(
     payload: T,
 ) -> io::Result<()> {
     let len = size_of::<T>() as socklen_t;
-    // SAFETY: `payload` is `len` bytes.
     done(unsafe { libc::setsockopt(fd, opt, val, ptr::addr_of!(payload).cast(), len) }).map(drop)
 }
 
@@ -434,7 +386,6 @@ pub(crate) fn from_in6_addr(addr: in6_addr) -> Ipv6Addr {
 
 impl AsFd for crate::Socket {
     fn as_fd(&self) -> BorrowedFd<'_> {
-        // SAFETY: the descriptor is open as long as `self`.
         unsafe { BorrowedFd::borrow_raw(self.as_raw()) }
     }
 }
@@ -447,7 +398,6 @@ impl AsRawFd for crate::Socket {
 
 impl From<crate::Socket> for OwnedFd {
     fn from(sock: crate::Socket) -> OwnedFd {
-        // SAFETY: `into_raw` gives the descriptor away.
         unsafe { OwnedFd::from_raw_fd(sock.into_raw()) }
     }
 }

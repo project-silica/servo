@@ -2,10 +2,6 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! The player behind a media element. One thread per player hands what the
-//! element fetches to a decoder process, and shows its frames and plays its
-//! sound when they are due. It waits for what comes next and never polls.
-
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
@@ -31,28 +27,18 @@ use crate::input::Input;
 use crate::session::{DecodeSession, Failed};
 use crate::sound::Sound;
 
-/// How much of the resource is kept at most.
 const KEPT: u64 = 64 << 20;
-/// Stop fetching with this much ahead of the decoder...
 const AHEAD: u64 = 16 << 20;
-/// ...also from a server that has to send all again to go on...
 const AHEAD_WITHOUT_RANGES: u64 = 48 << 20;
-/// ...and go on when it has this much left.
 const AHEAD_LOW: u64 = 4 << 20;
-/// Kept for a page that is not shown.
 const KEPT_AT_REST: u64 = 1 << 20;
-/// What is wanted this little after what is being fetched is waited for.
 const SOON: u64 = 1 << 20;
 
-/// Bytes a decoder gets, as a power of two: what video of up to 1280x720
-/// needs, and the most.
 const DECODER_BITS: u8 = 26;
 const DECODER_BITS_MAX: u8 = 28;
 
-/// The element hears of the position at least this often.
 const POSITION_EVERY: Duration = Duration::from_millis(100);
 const MEASURE_EVERY: Duration = Duration::from_secs(1);
-/// The end of the tracks and of the resource may lie this far apart.
 const END_TOLERANCE_US: f64 = 1e6;
 
 struct Pixels(Arc<Vec<u8>>);
@@ -72,15 +58,12 @@ impl Buffer for Pixels {
 enum Command {
     Data(Vec<u8>),
     EndOfData,
-    /// The size of the whole resource.
     Size(u64),
-    /// Whether the server gives it from any offset.
     Ranges(bool),
     Seek(f64),
     Stop,
 }
 
-/// What the element set.
 #[derive(Clone, Copy, PartialEq)]
 struct Settings {
     paused: bool,
@@ -106,7 +89,6 @@ pub struct SilicaPlayer {
     seekable: bool,
     #[ignore_malloc_size_of = "Shared with the player's thread"]
     state: Arc<Mutex<State>>,
-    /// Wakes the player's thread.
     #[ignore_malloc_size_of = "A capability"]
     bell: Option<CapHandle>,
 }
@@ -242,7 +224,6 @@ impl Player for SilicaPlayer {
         self.tell(Command::Ranges(seekable))
     }
 
-    /// Fetching ahead depends on what is kept, not on this.
     fn set_download_buffering_enabled(&self, _enabled: bool) -> Result<(), PlayerError> {
         Ok(())
     }
@@ -318,10 +299,8 @@ impl Drop for SilicaPlayer {
     }
 }
 
-/// The time in the media, in microseconds.
 struct Clock {
     at_us: f64,
-    /// When it was `at_us`, while it runs.
     since: Option<Instant>,
     rate: f64,
 }
@@ -349,7 +328,6 @@ impl Clock {
         }
     }
 
-    /// Agree with the sound, whose position is known to some milliseconds.
     fn follow(&mut self, heard_us: f64) {
         let error = heard_us - self.now_us();
         if error.abs() > 40_000. {
@@ -360,26 +338,20 @@ impl Clock {
     }
 }
 
-/// How long it takes to play `media_us` at `rate`, up to an hour.
 pub(crate) fn real_time(media_us: f64, rate: f64) -> Duration {
     Duration::from_secs_f64((media_us / rate / 1e6).clamp(0., 3600.))
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Fetch {
-    /// Data comes, and follows what is kept.
     Runs,
-    /// There is enough for now. Whether data came that was not kept.
     Stopped { missed: bool },
     Done,
 }
 
-/// Why a player cannot go on.
 enum End {
-    /// The element does not need it any more.
     Stopped,
     Error(String),
-    /// The decoder failed. What it was given could need more memory.
     Decoder,
 }
 
@@ -401,29 +373,19 @@ struct Worker {
     size: Option<u64>,
     ranges: bool,
     fetch: Fetch,
-    /// The offset the decoder is to go on at, and which of its requests that
-    /// answers; none for its start.
     wanted: Option<(Option<u64>, u64)>,
 
     session: Option<DecodeSession>,
     decoder_bits: u8,
-    /// Known once the decoder recognised the resource.
     info: Option<StreamInfo>,
 
     sound: Option<Sound>,
     clock: Clock,
-    /// The next output is the first, or the first after a seek: it is not
-    /// waited for its time, but time waits for it.
     first: bool,
-    /// The element knows that it can play.
     ready: bool,
-    /// Paused with what it shows: its decoder ended, and starts again where
-    /// it is when it plays or seeks. A page holds many paused elements (sounds
-    /// it plays now and then): none of them holds a decoder's memory.
     parked: bool,
     seek: Option<f64>,
     ended: bool,
-    /// When the last frame shown ends.
     shown_to_us: f64,
     position_at: Instant,
     measured_at: Option<Instant>,
@@ -493,8 +455,6 @@ impl Worker {
         }
     }
 
-    /// Do all there is to do now. Returns when there is more if nothing
-    /// happens before.
     fn turn(&mut self) -> Result<Option<Duration>, End> {
         loop {
             let (settings, commands) = {
@@ -537,8 +497,6 @@ impl Worker {
         }
     }
 
-    /// The page is not shown, and may never be again: hold nothing for it that
-    /// can be had again. It goes on where it is now.
     fn rest(&mut self) {
         self.clock.run(false);
         if let Some(sound) = &mut self.sound {
@@ -554,8 +512,6 @@ impl Worker {
         }
     }
 
-    /// Paused, and the element has what it shows: the decoder ends, and with
-    /// it the memory it held; fetching stops until it is needed again.
     fn park(&mut self) {
         self.clock.run(false);
         if let Some(sound) = &mut self.sound {
@@ -581,7 +537,6 @@ impl Worker {
                 self.set_size(self.input.range().end);
             },
             (Command::Data(_) | Command::EndOfData, _) => {},
-            // After a request for a part this may be the size of that.
             (Command::Size(size), _) if size >= self.input.range().end => self.set_size(size),
             (Command::Size(_), _) => {},
             (Command::Ranges(ranges), _) => self.ranges = ranges,
@@ -637,7 +592,6 @@ impl Worker {
         if let Some(sound) = &mut self.sound {
             sound.flush();
         }
-        // One that failed is started again, and then goes on there.
         if let Some(session) = &mut self.session &&
             session.seek((to * 1e6) as u64).is_err()
         {
@@ -645,7 +599,6 @@ impl Worker {
         }
     }
 
-    /// Start a decoder, which goes on where the last one was.
     fn start_decoder(&mut self) -> Result<DecodeSession, End> {
         let failed = |error| End::Error(format!("No media decoder: {error}"));
         let mut session =
@@ -658,22 +611,18 @@ impl Worker {
         }
         let at_us = self.clock.now_us();
         if at_us > 0. {
-            // If this fails, so does what comes next.
             let _ = session.seek(at_us as u64);
         }
         Ok(session)
     }
 
-    /// Have the resource fetched from `offset` on.
     fn fetch_from(&mut self, offset: u64) -> Result<(), End> {
         let (lock_channel, unlocked) =
             generic_channel::channel::<SeekLockMsg>().ok_or(End::Stopped)?;
         self.tell(PlayerEvent::SeekData(offset, SeekLock { lock_channel }));
-        // Not answered if the element has another player by now.
         let Ok((true, answer)) = unlocked.recv() else {
             return Err(End::Stopped);
         };
-        // What is there now is from before.
         self.state
             .lock()
             .unwrap()
@@ -685,7 +634,6 @@ impl Worker {
         Ok(())
     }
 
-    /// Give the decoder the input it wants. Returns whether it got any.
     fn feed(&mut self, session: &DecodeSession) -> Result<bool, End> {
         if let Some((request, offset)) = session.input.asked() {
             self.wanted = Some((Some(request), offset));
@@ -702,7 +650,6 @@ impl Worker {
                 offset > end &&
                 (!self.ranges || offset - end <= SOON)
             {
-                // It comes. What comes before it is not needed.
                 self.input.go_to(end);
                 self.input.trim(KEPT);
                 return Ok(false);
@@ -736,7 +683,6 @@ impl Worker {
         Ok(fed)
     }
 
-    /// Give the decoder input, and show and play what it made.
     fn advance(&mut self, session: &mut DecodeSession) -> Result<Option<Duration>, End> {
         let fed = self.feed(session)?;
         if session.has_ended() {
@@ -767,7 +713,6 @@ impl Worker {
             }
             self.recognised(info.clone(), has_video, has_audio);
         }
-        // All that is in the pool has to be taken before it is replaced.
         if has_video && info.width > 0 && session.frames.next_pts_us().is_none() {
             session.fit_frames(info.width, info.height)?;
         }
@@ -784,7 +729,6 @@ impl Worker {
         Ok(due)
     }
 
-    /// Tell the element what the resource is.
     fn recognised(&mut self, info: StreamInfo, has_video: bool, has_audio: bool) {
         let duration = (info.duration_us > 0).then(|| Duration::from_micros(info.duration_us));
         self.state.lock().unwrap().duration = duration.map(|duration| duration.as_secs_f64());
@@ -807,8 +751,6 @@ impl Worker {
         }
     }
 
-    /// Show and play what is due. Returns whether the decoder has room for more
-    /// output, and when the next is due. `eos`: all output there is was given.
     fn present(
         &mut self,
         session: &DecodeSession,
@@ -818,7 +760,6 @@ impl Worker {
         let (frames, audio) = (&session.frames, &session.audio);
         let settings = self.settings;
 
-        // Time stands still while there is nothing to show or play.
         let left = frames.next_pts_us().is_some() ||
             audio.readable_frames() > 0 ||
             self.sound.as_ref().is_some_and(|sound| !sound.is_silent());
@@ -842,7 +783,6 @@ impl Worker {
         }
         let now_us = self.clock.now_us();
 
-        // The last of the frames that are due; those before it are late.
         let (mut took, mut shown) = (false, None);
         let mut next: Option<Duration> = None;
         let mut due = |after: Duration| next = Some(next.map_or(after, |next| next.min(after)));
@@ -898,7 +838,6 @@ impl Worker {
                     self.ready = true;
                     self.tell_state();
                 }
-                // Now time runs.
                 due(Duration::ZERO);
             }
             return (took, next);
@@ -914,7 +853,6 @@ impl Worker {
             if eos && audio.readable_frames() == 0 {
                 sound.finish();
             }
-            // It is known after something was written.
             if self
                 .measured_at
                 .is_none_or(|at| at.elapsed() > MEASURE_EVERY)
@@ -963,7 +901,6 @@ impl Worker {
         self.tell(PlayerEvent::PositionChanged(at));
     }
 
-    /// Everything was played.
     fn end(&mut self, end_us: f64) {
         self.ended = true;
         self.clock.run(false);
@@ -978,9 +915,6 @@ impl Worker {
         self.tell(PlayerEvent::EndOfStream);
     }
 
-    /// Which part of the time is kept. Where in the bytes a time is, is known for
-    /// the start, the end, and what the decoder is at. Between those it goes by
-    /// the share of the bytes.
     fn tell_buffered(&self, session: &DecodeSession) {
         let mut state = self.state.lock().unwrap();
         let (Some(duration), Some(size)) = (state.duration, self.size) else {
@@ -995,7 +929,6 @@ impl Worker {
         let read = self.input.read(&session.input) as f64;
         let heard_to_us = self.sound.as_ref().map_or(0., Sound::end_us);
         let decoded_us = self.shown_to_us.max(heard_to_us);
-        // Nothing of what is there now was decoded yet after a seek.
         let (read, decoded_us) = if self.first || read <= 0. || read >= size {
             (size, duration_us)
         } else {
@@ -1013,7 +946,6 @@ impl Worker {
         };
         let (mut start_us, mut end_us) = (at(kept.start), at(kept.end));
         if !self.first {
-            // What is played is there.
             let now_us = self.clock.now_us().min(duration_us);
             (start_us, end_us) = (start_us.min(now_us), end_us.max(now_us));
         }

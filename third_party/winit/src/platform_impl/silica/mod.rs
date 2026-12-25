@@ -1,12 +1,3 @@
-//! Silica: windows are `silica.ui.Surface`s of the desktop compositor.
-//!
-//! - `event_loop`: one kernel wait for input, wakeups, finished frames and
-//!   low memory; nothing is polled and nothing wakes an idle program.
-//! - `window`: the surface, its window header (the one every Silica program
-//!   wears, from the SDK) and its input. A program sees only what is below the
-//!   header.
-//! - `native`: the window a GPU driver presents to.
-
 use std::fmt::{self, Display, Formatter};
 
 use silica_sdk::native::{inspect_slot, CapHandle, NativeChannel};
@@ -29,7 +20,6 @@ mod keyboard;
 mod native;
 pub(crate) mod window;
 
-/// The compositor grant, if this program was given one.
 fn compositor_slot() -> Option<u64> {
     let slot = silica_sdk::native::grant_slot(SLOT_COMPOSITOR as u64);
     (slot != 0 && inspect_slot(slot).is_some()).then_some(slot)
@@ -73,11 +63,8 @@ pub struct PlatformSpecificWindowAttributes;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OsError {
-    /// The program holds no `silica.ui.Compositor` capability.
     NoCompositorGrant,
-    /// The compositor refused the window, or is gone.
     Refused,
-    /// The program's event notification cannot be signalled.
     NoEvents,
 }
 
@@ -91,7 +78,6 @@ impl Display for OsError {
     }
 }
 
-/// One output, as the compositor described it when asked.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct MonitorHandle {
     id: u32,
@@ -103,7 +89,6 @@ pub struct MonitorHandle {
 }
 
 impl MonitorHandle {
-    /// Every output there is, the primary one first.
     fn all() -> Vec<Self> {
         let Some(slot) = compositor_slot() else { return Vec::new() };
         let mut client = compositor::Client::<NativeChannel, CapHandle>::from(NativeChannel::new(slot));
@@ -144,7 +129,6 @@ impl MonitorHandle {
         (self.refresh_mhz != 0).then_some(self.refresh_mhz)
     }
 
-    /// The mode the output is in; a program does not change it.
     pub fn video_modes(&self) -> impl Iterator<Item = VideoModeHandle> {
         std::iter::once(VideoModeHandle { monitor: self.clone() })
     }

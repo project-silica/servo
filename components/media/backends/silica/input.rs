@@ -2,28 +2,20 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! The part of a media resource that was fetched and is kept: a decoder reads
-//! on in it, and back, without it being fetched again.
-
 use std::collections::VecDeque;
 
 use media_ring::BitstreamRing;
 
-/// Kept before where the decoder reads, for going back a little.
 const BEHIND: u64 = 8 << 20;
 
 #[derive(Default)]
 pub(crate) struct Input {
     chunks: VecDeque<Vec<u8>>,
-    /// The offsets in the resource of the first byte kept, of the next the
-    /// decoder gets, and of the next that is fetched.
     start: u64,
     at: u64,
     end: u64,
-    /// The chunk `at` is in, and where in it.
     chunk: usize,
     within: usize,
-    /// It was fetched to its end.
     pub(crate) complete: bool,
 }
 
@@ -36,12 +28,10 @@ impl Input {
         self.start..self.end
     }
 
-    /// Fetched and not read by the decoder yet.
     pub(crate) fn ahead(&self) -> u64 {
         self.end - self.at
     }
 
-    /// Up to where the decoder read what it was given through `ring`.
     pub(crate) fn read(&self, ring: &BitstreamRing) -> u64 {
         self.at.saturating_sub(ring.readable() as u64)
     }
@@ -53,7 +43,6 @@ impl Input {
         }
     }
 
-    /// Go on at `offset`, if that is kept.
     pub(crate) fn go_to(&mut self, offset: u64) -> bool {
         if !(self.start..=self.end).contains(&offset) {
             return false;
@@ -70,7 +59,6 @@ impl Input {
         true
     }
 
-    /// Forget all: what is fetched next is from `offset` on.
     pub(crate) fn restart(&mut self, offset: u64) {
         *self = Self {
             start: offset,
@@ -80,7 +68,6 @@ impl Input {
         };
     }
 
-    /// Write to the decoder what it has room for. Whether that was anything.
     pub(crate) fn feed(&mut self, ring: &BitstreamRing) -> bool {
         let before = self.at;
         while let Some(chunk) = self.chunks.get(self.chunk) {
@@ -101,8 +88,6 @@ impl Input {
         self.at != before || ends
     }
 
-    /// Keep no more than about `limit` bytes, as long as the decoder has read
-    /// what goes.
     pub(crate) fn trim(&mut self, limit: u64) {
         while self.len() > limit &&
             let Some(first) = self.chunks.front() &&

@@ -157,24 +157,19 @@ pub fn is_reg_domain(domain: &str) -> bool {
     PUB_DOMAINS.is_registrable_suffix(domain)
 }
 
-/// <https://html.spec.whatwg.org/multipage/#schemelessly-same-site>
 pub fn is_schemelessly_same_site(site_a: &ImmutableOrigin, site_b: &ImmutableOrigin) -> bool {
-    // Step 1
     if !site_a.is_tuple() && !site_b.is_tuple() && site_a == site_b {
         true
     } else if site_a.is_tuple() && site_b.is_tuple() {
-        // Step 2.1
         let host_a = site_a.host().map(|h| h.to_string()).unwrap_or_default();
         let host_b = site_b.host().map(|h| h.to_string()).unwrap_or_default();
 
         let host_a_reg = reg_suffix(&host_a);
         let host_b_reg = reg_suffix(&host_b);
 
-        // Step 2.2-2.3
         (site_a.host() == site_b.host() && host_a_reg.is_empty()) ||
             (host_a_reg == host_b_reg && !host_a_reg.is_empty())
     } else {
-        // Step 3
         false
     }
 }

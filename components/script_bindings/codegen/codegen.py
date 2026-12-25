@@ -4871,7 +4871,6 @@ class CGMethodPromiseWrapper(CGAbstractExternMethod):
             let cx = &mut cx;
             return exception_to_promise(cx, (*args).rval());
             """,
-                # The wrapped method's name, which CGAbstractMethod escapes if it is a Rust keyword.
                 methodName=CGDictionary.makeMemberName(self.method.identifier.name),
                 args=", ".join(arg.name for arg in self.args),
             )

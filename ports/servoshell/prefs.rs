@@ -172,24 +172,14 @@ pub fn default_cache_directory() -> Option<PathBuf> {
     Some(PathBuf::from("/cache"))
 }
 
-/// An app on Silica has the directories its manifest asks for and no other, so
-/// temporary files go in its cache.
 #[cfg(target_os = "silica")]
 const TEMPORARY_DIRECTORY: &str = "/cache/tmp";
 
-/// Say where temporary files go.
-///
-/// # Safety
-/// The program's only thread calls this.
 #[cfg(target_os = "silica")]
 pub(crate) unsafe fn use_temporary_directory() {
-    // SAFETY: the caller's contract: nobody reads the environment meanwhile.
     unsafe { env::set_var("TMPDIR", TEMPORARY_DIRECTORY) };
 }
 
-/// Start with an empty directory for temporary files: the last browser may
-/// have ended before it removed its own. There is one browser at a time
-/// (`single_instance`).
 #[cfg(target_os = "silica")]
 pub(crate) fn clear_temporary_directory() {
     if let Err(error) = fs::remove_dir_all(TEMPORARY_DIRECTORY) &&

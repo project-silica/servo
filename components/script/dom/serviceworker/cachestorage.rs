@@ -190,7 +190,6 @@ impl CacheStorage {
                 // Step 2.3.2: Resolve cacheJobPromise with true.
                 promise.resolve_native(cx, &deleted);
             },
-            // <https://w3c.github.io/ServiceWorker/#cache-storage-match>
             CacheStorageThreadResponse::MatchResult(responses) => {
                 let Some(promise) = self
                     .pending_promises
@@ -201,8 +200,6 @@ impl CacheStorage {
                     debug_assert!(false, "No pending promise for MatchResult response.");
                     return;
                 };
-                // Step 1.1.1.1.1, Step 2.2.1.2: Resolve promise with the result of match() of
-                // the cache.
                 Cache::resolve_responses(cx, &promise, responses, true);
             },
             // <https://w3c.github.io/ServiceWorker/#cache-storage-keys>
@@ -255,7 +252,6 @@ fn relevant_name_to_cache_map(
 }
 
 impl CacheStorageMethods<crate::DomTypeHolder> for CacheStorage {
-    /// <https://w3c.github.io/ServiceWorker/#cache-storage-match>
     fn Match(
         &self,
         cx: &mut JSContext,
@@ -265,8 +261,6 @@ impl CacheStorageMethods<crate::DomTypeHolder> for CacheStorage {
         let global = self.global();
         let promise = Promise::new(cx, &global);
 
-        // Note: match() of a cache takes the request as its steps do; a request that can
-        // match nothing resolves with undefined.
         let request = match Cache::query(cx, &global, Some(request), options.parent.ignoreMethod) {
             Ok(CacheQuery::Request(request)) => request,
             Ok(CacheQuery::All | CacheQuery::Nothing) => {
@@ -279,7 +273,6 @@ impl CacheStorageMethods<crate::DomTypeHolder> for CacheStorage {
             },
         };
 
-        // Step 1.1, Step 2.2: Run these substeps in parallel:
         let callback = self.get_or_setup_callback();
         let origin = global.origin().immutable().clone();
         if let Err(error) = relevant_name_to_cache_map(&global, origin.clone()) {
@@ -308,7 +301,6 @@ impl CacheStorageMethods<crate::DomTypeHolder> for CacheStorage {
             .borrow_mut()
             .push_back(promise.to_traced());
 
-        // Step 3: Return promise.
         promise
     }
 

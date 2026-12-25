@@ -2,10 +2,6 @@
 // Licensed under the Apache License, Version 2.0 (found in
 // the LICENSE-APACHE file).
 
-//! Silica: every window publishes its tree (`silica.ui.A11y`), all the time.
-//! It is how assistive technology and automation alike see and use a program,
-//! so the adapter is active from the start.
-
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, PoisonError},
@@ -25,13 +21,10 @@ use winit::{
     window::Window,
 };
 
-/// Deepest nesting published; anything below is left out.
 const MAX_DEPTH: usize = 256;
 
-/// What each published id stands for.
 type Targets = HashMap<u32, (NodeId, TreeId)>;
 
-/// The adapter compares whole published trees instead of following changes.
 struct Unfollowed;
 
 impl TreeChangeHandler for Unfollowed {
@@ -44,16 +37,13 @@ impl TreeChangeHandler for Unfollowed {
 pub struct Adapter {
     tree: Option<Tree>,
     focused: bool,
-    /// Published ids; a node keeps its own for as long as it is there.
     ids: HashMap<FullNodeId, u32>,
     next_id: u32,
     targets: Arc<Mutex<Targets>>,
-    /// The tree to publish at the next chance to reach the window.
     published: Vec<A11yNode>,
     window: WindowLink,
 }
 
-/// Where the tree goes: [`Adapter::update_if_active`] is not given the window.
 type WindowLink = Box<dyn Fn(Vec<A11yNode>)>;
 
 impl Adapter {
@@ -110,7 +100,6 @@ impl Adapter {
             None if update.tree.is_some() && update.tree_id == TreeId::ROOT => {
                 self.tree = Some(Tree::new(update, self.focused));
             }
-            // A change to a tree not seen yet.
             None => return,
         }
         self.publish();
@@ -136,7 +125,6 @@ impl Adapter {
     }
 }
 
-/// One walk over the tree, parents before children.
 struct Walk<'a> {
     before: &'a HashMap<FullNodeId, u32>,
     ids: HashMap<FullNodeId, u32>,
@@ -171,7 +159,6 @@ fn published(node: &NodeRef<'_>, id: u32, parent: u32) -> A11yNode {
         bounds.height().round() as u32,
     );
     let value = if node.is_password_input() {
-        // Never out of the program.
         String::new()
     } else {
         node.value()
@@ -200,8 +187,6 @@ fn published(node: &NodeRef<'_>, id: u32, parent: u32) -> A11yNode {
     out
 }
 
-/// The actions both sides know. `set_value` is not among them: the request a
-/// window gets does not carry the value.
 const ACTIONS: [(A11yAction, Action); 8] = [
     (A11yAction::Activate, Action::Click),
     (A11yAction::Focus, Action::Focus),

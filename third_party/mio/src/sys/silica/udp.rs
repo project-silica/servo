@@ -14,7 +14,6 @@ pub fn bind(addr: SocketAddr) -> io::Result<UdpSocket> {
 pub(crate) fn only_v6(socket: &UdpSocket) -> io::Result<bool> {
     let mut on: libc::c_int = 0;
     let mut len = size_of::<libc::c_int>() as libc::socklen_t;
-    // SAFETY: the option's value is an int, and as long as is said.
     check(unsafe {
         libc::getsockopt(
             socket.as_raw_fd(),

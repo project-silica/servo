@@ -2,9 +2,6 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! Where an audio graph's output goes: to the mixer, which tells when it took
-//! some and there is room for more.
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -21,26 +18,19 @@ use silica_native::{
 
 use crate::mixer::Playback;
 
-/// 170 ms of stereo `f32` at 48 kHz.
 const RING_BITS: u8 = 16;
-/// Periods of the mixer to have written ahead: what it takes to start, and
-/// one for the time it takes to make more.
 const PERIODS_AHEAD: u32 = 3;
 
 enum Outlet {
     Mixer(Playback),
-    /// There is nothing to play it on; the graph runs on in real time.
     Nowhere {
         rate: f64,
-        /// When the first frame would have been heard, and how many were
-        /// written from there on.
         since: Instant,
         frames: u64,
     },
 }
 
 impl Outlet {
-    /// Frames written that were not heard.
     fn queued(&self) -> u32 {
         match self {
             Self::Mixer(mixer) => mixer.queued_frames(),
@@ -67,7 +57,6 @@ pub struct SilicaAudioSink {
     outlet: Mutex<Option<Outlet>>,
     playing: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
-    /// Wakes the thread that asks the graph for more.
     bell: Mutex<Option<CapHandle>>,
     on_output: Mutex<Option<SinkEosCallback>>,
 }
@@ -126,7 +115,6 @@ impl AudioSink for SilicaAudioSink {
         });
         *self.bell.lock().unwrap() = Some(bell);
 
-        // The graph asks `has_enough_data` whenever it hears from here.
         let (playing, closed) = (self.playing.clone(), self.closed.clone());
         std::thread::Builder::new()
             .name("AudioSink".into())

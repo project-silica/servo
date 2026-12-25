@@ -1,15 +1,3 @@
-//! The wait: `poll` over every registered descriptor and a bell.
-//!
-//! The thread that waits takes a copy of what is registered, waits with
-//! nothing locked, and looks up what it found. Registering something, or a
-//! [`Waker`], rings the bell if a thread waits, and the wait starts again with
-//! what is registered then. An answer about a registration that has changed since is
-//! told by its number and dropped.
-//!
-//! An event is told once: what it was about is not waited for again until
-//! the source is registered again, which `IoSourceState` does when the
-//! source has no more to give.
-
 use std::collections::HashMap;
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
@@ -20,7 +8,6 @@ use std::time::{Duration, Instant};
 
 use crate::{Interest, Token};
 
-/// Unique id for use as `SelectorId`.
 #[cfg(debug_assertions)]
 static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
 
@@ -39,13 +26,9 @@ struct State {
 #[derive(Debug, Default)]
 struct Table {
     sources: HashMap<RawFd, Source>,
-    /// The number the last registration was given.
     last: u64,
-    /// Whom a waker asked for since the last wait ended.
     woken: Vec<Token>,
-    /// A thread waits, for what was registered when it began.
     waits: bool,
-    /// The bell was rung and the waiting thread has not answered it.
     rung: bool,
 }
 
@@ -53,7 +36,6 @@ struct Table {
 struct Source {
     number: u64,
     token: Token,
-    /// What is waited for; `None`: not even its end, which was told.
     events: Option<i16>,
 }
 
@@ -76,8 +58,6 @@ impl State {
         self.table.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Tells a waiting thread that the table changed. The bell has one byte in
-    /// it at most, so ringing it never waits.
     fn ring(&self, table: &mut Table) -> io::Result<()> {
         if table.waits && !table.rung {
             (&self.bell).write_all(&[0])?;
@@ -135,7 +115,6 @@ impl Selector {
             table.waits = true;
             let woken = !table.woken.is_empty();
             drop(table);
-            // Already woken: only what there is now.
             let waited = wait(&mut fds, if woken { Some(Instant::now()) } else { until });
 
             let mut table = self.0.table();
@@ -219,17 +198,14 @@ impl Table {
     }
 }
 
-/// Wait until one of `fds` has something, or `until`: which of the two.
 fn wait(fds: &mut [libc::pollfd], until: Option<Instant>) -> io::Result<bool> {
     loop {
-        // In whole milliseconds, and none of them too few.
         let left = until.map(|u| {
             u.saturating_duration_since(Instant::now())
                 .as_nanos()
                 .div_ceil(1_000_000)
         });
         let ms = left.map_or(-1, |ms| ms.min(i32::MAX as u128) as i32);
-        // SAFETY: `fds` is as many entries as is said.
         match unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) } {
             0 if left.is_some_and(|ms| ms > i32::MAX as u128) => {}
             0 => return Ok(false),

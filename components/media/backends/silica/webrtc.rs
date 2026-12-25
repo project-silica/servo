@@ -2,10 +2,6 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! Native Silica WebRTC controller (`SilicaWebRtcController`) over Silica's
-//! UDP ring sockets (`std::net::UdpSocket`) supporting SDP Offer/Answer,
-//! ICE host candidates, and real UDP DataChannel framing (text & binary).
-
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -151,7 +147,6 @@ impl SilicaWebRtcController {
                 return;
             }
         }
-        // Fallback: parse `c=IN IP4 <ip>` + `m=application <port>`
         let mut ip: Option<&str> = None;
         let mut port: Option<u16> = None;
         for line in sdp.lines() {

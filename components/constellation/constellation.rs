@@ -529,8 +529,6 @@ pub struct Constellation<STF, SWF> {
     /// only when this transitions 0→1 (acquire) or N→0 (release).
     screen_wake_lock_count: u32,
 
-    /// How many pages in either direction of a `WebView`'s session history stay alive, when
-    /// that is less than the preference says: memory ran short with more than this.
     history_pages_memory_holds: usize,
 
     /// Provider for OS-level screen wake lock acquisition and release.
@@ -6081,10 +6079,6 @@ where
         })
     }
 
-    /// Give back what can be made or fetched again: the pages of the session histories, which are
-    /// loaded again when someone returns to them, what scripts no longer reach, and the responses
-    /// in the memory caches. From now on only half as many pages of a history stay alive as did
-    /// when memory ran short.
     #[servo_tracing::instrument(skip_all)]
     fn handle_release_memory(&mut self) {
         let alive = self

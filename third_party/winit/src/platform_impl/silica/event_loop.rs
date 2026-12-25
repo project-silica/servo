@@ -1,10 +1,3 @@
-//! The event loop: one wait on the program's event notification.
-//!
-//! Everything that can happen to a program arrives there as a bit: input, a
-//! finished frame, a new compositor, low memory, the end of the session, and
-//! wakeups from its own threads. Nothing is polled, and an idle program does
-//! not run.
-
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::marker::PhantomData;
@@ -21,28 +14,16 @@ use crate::event::{Event, StartCause, WindowEvent};
 use crate::event_loop::{self, ControlFlow, DeviceEvents};
 use crate::window::{CustomCursor as RootCustomCursor, CustomCursorSource, Theme, WindowId as RootWindowId};
 
-/// The session is ending (`silica_rt::END`).
 const SIG_END: u64 = 1 << 31;
-/// A thread of this program has something for the loop.
 const SIG_WAKE: u64 = 1 << 32;
-/// Free memory fell below the mark of [`low_memory`].
 const SIG_LOW_MEMORY: u64 = 1 << 33;
-/// First of the bits that say a window's frame is on screen.
 const FRAME_SHIFT: u64 = 48;
-/// Windows with a bit of their own; beyond them, windows share, and are at
-/// worst asked for a frame early.
 const FRAME_BITS: u64 = 16;
 
-/// When to warn of low memory: with a quarter left of what the program has at
-/// its start. What is let go of then is let go of on the event loop's time,
-/// while a page that starts at once two video decoders (each a process of
-/// its own memory) and compiles its shaders asks for that much without
-/// waiting: an eighth was found too little.
 fn low_memory() -> u64 {
     (memory_available() / 4).max(16 * 1024 * 1024)
 }
 
-/// Wakes the loop from any thread.
 pub(super) struct Waker {
     signal: CapHandle,
     destroyed: Mutex<Vec<WindowId>>,
@@ -53,7 +34,6 @@ impl Waker {
         signal_notification(self.signal.slot());
     }
 
-    /// A window was dropped: the program is told it is gone.
     pub(super) fn destroyed(&self, id: WindowId) {
         self.destroyed.lock().unwrap_or_else(PoisonError::into_inner).push(id);
         self.wake();
@@ -136,8 +116,6 @@ impl<T: 'static> EventLoop<T> {
         Ok(())
     }
 
-    /// Everything that happened, then the frames that are due. No lock is held
-    /// while the program's handler runs.
     fn dispatch(&self, bits: u64, handler: &mut impl FnMut(Event<T>, &event_loop::ActiveEventLoop)) {
         let target = &self.target;
         let mut tell = |id, event| handler(Event::WindowEvent { window_id: RootWindowId(id), event }, target);
@@ -154,7 +132,6 @@ impl<T: 'static> EventLoop<T> {
             }
             for event in window.poll(bits, bits & SIG_COMPOSITOR_RESTART != 0) {
                 if matches!(event, WindowEvent::Resized(_)) {
-                    // Programs draw a resized window at once.
                     window.begin_resize();
                 }
                 tell(window.id(), event);
@@ -217,7 +194,6 @@ pub struct ActiveEventLoop {
 }
 
 impl ActiveEventLoop {
-    /// The id of a new window, and the bit that says its frame is on screen.
     pub(super) fn new_window(&self) -> (WindowId, u64) {
         let id = self.next_window.get();
         self.next_window.set(id + 1);
@@ -232,7 +208,6 @@ impl ActiveEventLoop {
         self.waker.clone()
     }
 
-    /// The windows there are now.
     fn windows(&self) -> Vec<Arc<Shared>> {
         let mut windows = self.windows.borrow_mut();
         windows.retain(|w| w.strong_count() != 0);
@@ -251,10 +226,8 @@ impl ActiveEventLoop {
         MonitorHandle::all().into()
     }
 
-    /// Input arrives through windows only.
     pub fn listen_device_events(&self, _allowed: DeviceEvents) {}
 
-    /// The desktop tells each window its theme.
     pub fn system_theme(&self) -> Option<Theme> {
         self.windows().first().map(|w| w.theme())
     }

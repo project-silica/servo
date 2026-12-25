@@ -227,8 +227,6 @@ pub struct Preferences {
     pub dom_storage_manager_api_enabled: bool,
     // feature: ServiceWorker | #36538 | Web/API/Service_Worker_API
     pub dom_serviceworker_enabled: bool,
-    /// `caches`, `CacheStorage` and `Cache` of the Service Worker spec, which windows and
-    /// workers have without service workers.
     pub dom_cache_storage_enabled: bool,
     pub dom_serviceworker_timeout_seconds: u64,
     // feature: SharedWorker | #7458 | Web/API/SharedWorker

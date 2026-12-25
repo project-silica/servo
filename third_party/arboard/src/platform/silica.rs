@@ -8,10 +8,6 @@ the Apache 2.0 or the MIT license at the licensee's choice. The terms
 and conditions of the chosen license apply to this file.
 */
 
-//! Silica: the compositor gives the clipboard to the window with input focus,
-//! through that window's surface (`silica_sdk::clipboard`). It holds one
-//! payload, offered under every type name it can be read as.
-
 use std::{
 	borrow::Cow,
 	marker::PhantomData,
@@ -33,7 +29,6 @@ const HTML: &str = "text/html";
 const PNG: &str = "image/png";
 const FILES: &str = "text/uri-list";
 
-/// What a path keeps as it is in a `file:` address.
 const PATH: &AsciiSet = &CONTROLS.add(b' ').add(b'"').add(b'#').add(b'%').add(b'<').add(b'>').add(b'?').add(b'`');
 
 fn window() -> Result<Arc<dyn Window>, Error> {
@@ -48,7 +43,6 @@ fn offer(types: &[&str], payload: &[u8]) -> Result<(), Error> {
 	}
 }
 
-/// What the clipboard holds as the first of `types` it has.
 fn read(types: &[&str]) -> Result<Vec<u8>, Error> {
 	let window = window()?;
 	let held = window.types().ok_or(Error::ContentNotAvailable)?;
@@ -117,8 +111,6 @@ impl<'clipboard> Set<'clipboard> {
 		offer(&[TEXT, PLAIN], data.as_bytes())
 	}
 
-	/// One payload cannot be both markup and its plain text. Given both, the
-	/// plain text is what every program can paste.
 	pub(crate) fn html(self, html: Cow<'_, str>, alt: Option<Cow<'_, str>>) -> Result<(), Error> {
 		match alt {
 			Some(alt) => self.text(alt),

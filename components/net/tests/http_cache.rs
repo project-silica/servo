@@ -376,14 +376,12 @@ async fn http_cache_keeps_no_more_than_its_memory() {
         (request, response)
     };
 
-    // 32 bodies of 4 MiB, complete when they are stored: 128 MiB.
     for i in 0..32 {
         let (request, response) = response_of(i, ResponseBody::Done(vec![1; 4 << 20]));
         cache.store(&request, &response).await;
     }
     assert!((1..=16).contains(&cache.len()), "{} kept", cache.len());
 
-    // One whose body was too large to be kept is of no use to a later request.
     let (request, response) = response_of(100, ResponseBody::Streamed);
     cache.store(&request, &response).await;
     assert!(

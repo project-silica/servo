@@ -1,12 +1,3 @@
-// Native Silica OS `ipc-channel` transport over kernel `Endpoint`s and shared `Frame`s.
-//
-// Zero `AF_UNIX`, zero `SCM_RIGHTS`, zero polling:
-// - In-process channels use zero-syscall `crossbeam_channel` queues and promote
-//   seamlessly to kernel `Endpoint`s when sent across a process boundary.
-// - Cross-process channels (`OsIpcOneShotServer` + `ASPACE_ISOLATED` content
-//   processes) transfer arbitrary payloads in kernel `Frame` capabilities
-//   (`OwnedMem` -> `PeerMem`) and pass child channels as `Endpoint` capabilities.
-
 use crate::ipc::IpcMessage;
 use crossbeam_channel::{self, Receiver, RecvTimeoutError, Select, Sender, TryRecvError};
 use silica_native::{
@@ -72,8 +63,6 @@ impl ServerRecord {
 static ONE_SHOT_SERVERS: LazyLock<Mutex<HashMap<String, ServerRecord>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Look up the kernel `Endpoint` capability slot for a live `OsIpcOneShotServer`
-/// so `constellation/sandboxing.rs` can grant it to an `ASPACE_ISOLATED` child.
 pub fn oneshot_server_endpoint(name: &str) -> Option<u64> {
     ONE_SHOT_SERVERS
         .lock()
@@ -82,8 +71,6 @@ pub fn oneshot_server_endpoint(name: &str) -> Option<u64> {
         .and_then(|rec| rec.endpoint_cap)
 }
 
-/// Close the one-shot server that `sends` was derived from, for a process that
-/// ended and so cannot: `accept` fails if it still waits.
 pub fn close_oneshot_server(sends: &CapHandle) {
     let _ = raw_send_caps(sends.slot(), LABEL_CLOSE, &[], Vec::new());
 }
@@ -104,8 +91,6 @@ fn frame_bits_for_len(len: usize) -> Option<u8> {
     }
 }
 
-/// Spawn a kernel-endpoint receive pump draining cross-process messages into a
-/// local `crossbeam_channel::Sender<ChannelMessage>`.
 fn spawn_endpoint_pump(
     ep_slot: u64,
     _keep_alive: Option<Arc<EndpointOwner>>,
@@ -199,8 +184,6 @@ fn spawn_endpoint_pump(
                     break;
                 }
             }
-            // Closed before anyone connected: whoever waits for the first
-            // message finds the channel closed.
             if let (false, Some(ready)) = (notified, on_first_msg) {
                 drop(tx);
                 let _ = ready.send(true);
@@ -209,8 +192,6 @@ fn spawn_endpoint_pump(
         });
 }
 
-/// Bridge a local `OsIpcReceiver` onto a freshly created kernel `Endpoint` so a
-/// remote process holding the derived `Endpoint` cap can send to it.
 fn bridge_sender_to_endpoint(local_tx: Sender<ChannelMessage>) -> Option<CapHandle> {
     let ep_obj = OwnedObject::new(ObjectType::Endpoint, 0)?;
     let send_cap = CapHandle::derive(ep_obj.slot(), rights::ALL, 0)?;
@@ -220,8 +201,6 @@ fn bridge_sender_to_endpoint(local_tx: Sender<ChannelMessage>) -> Option<CapHand
     Some(send_cap)
 }
 
-/// Bridge a local `OsIpcReceiver` out to a remote process by forwarding all
-/// messages arriving on `local_rx` across a newly allocated kernel `Endpoint`.
 fn bridge_receiver_to_endpoint(local_rx: Receiver<ChannelMessage>) -> Option<CapHandle> {
     let ep_obj = OwnedObject::new(ObjectType::Endpoint, 0)?;
     let recv_cap = CapHandle::derive(ep_obj.slot(), rights::ALL, 0)?;
@@ -355,9 +334,6 @@ impl OsIpcSender {
             return Ok(record.sender);
         }
 
-        // Cross-process bootstrap path: `constellation/sandboxing.rs` passes
-        // `ipc_token=<name>` in process options and lends the one-shot server
-        // `Endpoint` capability in grant slot 0.
         if process_option("ipc_token").as_deref() == Some(name.as_str()) {
             let ep = grant_slot(0);
             if ep != 0 {
@@ -371,7 +347,6 @@ impl OsIpcSender {
     }
 
     pub fn get_max_fragment_size() -> usize {
-        // Silica `OwnedMem` supports up to 2^30 bytes; keep single fragment <= 64 MiB.
         64 * 1024 * 1024
     }
 
@@ -621,8 +596,6 @@ impl OsIpcOneShotServer {
         let receiver = OsIpcReceiver::new(local_rx);
         let name = Uuid::new_v4().to_string();
 
-        // Also allocate a real Silica kernel `Endpoint` so a spawned
-        // `ASPACE_ISOLATED` content process can connect with zero `AF_UNIX`.
         let (ep_owner, ep_slot) = match OwnedObject::new(ObjectType::Endpoint, 0) {
             Some(obj) => {
                 let slot = obj.slot();
@@ -661,7 +634,6 @@ impl OsIpcOneShotServer {
             .ok_or(ChannelError::ChannelClosedError)?;
         record.accept();
         ONE_SHOT_SERVERS.lock().unwrap().remove(&self.name);
-        // It holds a sender, which would keep a closed channel open.
         drop(record);
         let ipc_message = self.receiver.recv()?;
         Ok((self.receiver, ipc_message))

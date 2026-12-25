@@ -1622,8 +1622,6 @@ fn test_fetch_request_intercepted() {
     );
 }
 
-/// Fetch a self-signed server, post its certificate to `chrome:allowcert` with
-/// `secret` as the certificate error page does, and fetch it again.
 fn allowcert_and_fetch_again(secret: u32) -> Response {
     use base64::Engine;
     use base64::engine::general_purpose;
@@ -1654,7 +1652,6 @@ fn allowcert_and_fetch_again(secret: u32) -> Response {
         other => panic!("a self-signed certificate is not rejected: {other:?}"),
     };
 
-    // What the certificate error page sends when its button is pressed.
     let body = format!(
         "{}&{}",
         secret,
@@ -1665,12 +1662,10 @@ fn allowcert_and_fetch_again(secret: u32) -> Response {
     );
     let request = RequestBuilder::new(Some(TEST_WEBVIEW_ID), allow.clone(), Referrer::NoReferrer)
         .method(Method::POST)
-        // An `XMLHttpRequest`'s.
         .mode(RequestMode::CorsMode)
         .body(Some(net_traits::request::create_request_body_with_content(
             body,
         )))
-        // The error page is a document of the page's own origin.
         .client(net_traits::request::RequestClient {
             preloaded_resources: Default::default(),
             policy_container: Default::default(),

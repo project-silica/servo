@@ -11,8 +11,6 @@ pub fn create_named(
     open_options: &mut OpenOptions,
     permissions: Option<&fs::Permissions>,
 ) -> io::Result<File> {
-    // Who may use a file is who was given its directory: nothing is kept
-    // with the file that says so.
     if permissions.is_some_and(|p| p.readonly()) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -22,8 +20,6 @@ pub fn create_named(
     open_options.read(true).write(true).create_new(true).open(path)
 }
 
-/// A removed file is there for whoever has it open, and its space is freed
-/// with the last of them.
 fn create_unlinked(path: &Path) -> io::Result<File> {
     let f = create_named(path, &mut OpenOptions::new(), None)?;
     fs::remove_file(path)?;

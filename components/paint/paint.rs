@@ -828,7 +828,6 @@ impl Paint {
         self.shutdown_state() != ShutdownState::FinishedShuttingDown
     }
 
-    /// Drop the glyphs and images kept for drawing: the next frame makes those it needs again.
     pub fn release_memory(&self) {
         for painter in &self.painters {
             painter.borrow().webrender_api.notify_memory_pressure();

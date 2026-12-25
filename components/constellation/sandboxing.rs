@@ -276,7 +276,6 @@ fn load_silica_interp() -> Vec<u8> {
         return Vec::new();
     };
     let len = (reply.len as usize).min(mem.len());
-    // SAFETY: `PeerMem` maps `mem.len()` readable bytes for the duration of `mem`.
     unsafe { std::slice::from_raw_parts(mem.as_ptr(), len) }.to_vec()
 }
 
@@ -325,10 +324,6 @@ pub fn spawn_multiprocess(
         }
     }
 
-    // Zero ambient authority: child receives ONLY the bootstrap IPC Endpoint in
-    // grant slot 0 and the read-only signed library loader (`SLOT_LOADER`) so
-    // `ld-silica.so` can map `libc.so` / `libc++.so.1` (no UI, GPU, net, fs,
-    // audio, camera, or picker capabilities).
     let mut grants = [NativeGrant::none(); (SLOT_LOADER as usize) + 1];
     grants[0] = NativeGrant::lend(ep_slot, rights::ALL);
     let loader_cap = grant_slot(SLOT_LOADER);
@@ -340,7 +335,6 @@ pub fn spawn_multiprocess(
     };
     let opts = format!("arg=--content-process arg={token}");
 
-    // A child that ends before it connects would leave `accept` waiting.
     let server_sends = CapHandle::derive(ep_slot, rights::WRITE, 0).ok_or_else(|| {
         ipc_channel::IpcError::Io(std::io::ErrorKind::OutOfMemory.into())
     })?;
@@ -355,11 +349,11 @@ pub fn spawn_multiprocess(
             image: &[],
             prepared: Some(&img.prepared),
             interp: &img.interp,
-            mem_bits: 27,    // 128 MiB content process Untyped budget
-            aspace_bits: 20, // 1 MiB page-table budget
-            space_bits: 12,  // 4096 CapSpace slots
-            stack_bits: 20,  // 1 MiB main thread stack
-            isolated: true,  // ASPACE_ISOLATED hardware isolation
+            mem_bits: 27,
+            aspace_bits: 20,
+            space_bits: 12,
+            stack_bits: 20,
+            isolated: true,
             id: id as u64,
             exit_ep: watch.endpoint(),
             fault_ep: watch.endpoint(),
