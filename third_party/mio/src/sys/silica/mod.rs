@@ -1,5 +1,3 @@
-//! Silica: the standard library's sockets, and one wait for all of them.
-
 mod selector;
 pub(crate) use self::selector::{event, Event, Events, Selector, Waker};
 

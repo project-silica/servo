@@ -1366,7 +1366,6 @@ pub async fn http_redirect_fetch(
     fetch_response
 }
 
-/// The largest body that is kept, for the cache, beside being passed on.
 const KEPT_BODY_LIMIT: usize = 16 * 1024 * 1024;
 
 /// [HTTP network or cache fetch](https://fetch.spec.whatwg.org/#concept-http-network-or-cache-fetch)
@@ -1670,7 +1669,6 @@ async fn http_network_or_cache_fetch(
                 match &mut response {
                     Some(response) => {
                         response.cache_state = CacheState::Validated;
-                        // Its body may still be on its way to the request it was made for.
                         refreshed = true;
                     },
                     // The validated entry was no longer in the cache when we expected it to be.
@@ -1707,7 +1705,6 @@ async fn http_network_or_cache_fetch(
         // will be able to stream it; all others receive a cached response in one chunk.
         wait_for_inflight_requests(done_chan, &mut response).await;
 
-        // It turned out to be too large to be kept: this request makes its own way.
         let streamed = response
             .as_ref()
             .is_some_and(|response| *response.body.lock() == ResponseBody::Streamed);
@@ -2284,8 +2281,6 @@ async fn http_network_fetch(
     }
     .min(pref!(network_max_content_length) as usize);
     let _ = done_sender.send(Data::ContentLength(prealloc_size));
-    // Whoever made the request is sent the body as it arrives. What is kept here is for the
-    // cache, and for the integrity check, which needs all of it.
     let kept_body_limit = if request.integrity_metadata.is_empty() {
         KEPT_BODY_LIMIT
     } else {

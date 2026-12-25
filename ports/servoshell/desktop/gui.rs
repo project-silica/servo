@@ -84,8 +84,6 @@ pub struct Gui {
     /// Whether the location has been edited by the user without clicking Go.
     location_dirty: bool,
 
-    /// The URL that was shown when the user asked to go to the edited location. Another one means
-    /// that the navigation happened, however fast.
     location_left: Option<String>,
 
     /// The [`LoadStatus`] of the active `WebView`.
@@ -122,7 +120,6 @@ pub struct Gui {
     /// regains system focus.
     webview_widget_focused: bool,
 
-    /// Whether the address bar takes keyboard focus during the next call to [`Self::update`].
     location_focus_requested: bool,
 }
 
@@ -237,7 +234,6 @@ fn configure_fonts() -> FontDefinitions {
     ])
 }
 
-/// The system's font package, which the manifest asks for (`fonts:ro`).
 #[cfg(target_os = "silica")]
 fn configure_fonts() -> FontDefinitions {
     load_cjk_fonts(&[
@@ -324,7 +320,6 @@ impl Gui {
         }
     }
 
-    /// Move keyboard focus from the [`WebViewWidget`] to the address bar.
     pub(crate) fn focus_location(&mut self) {
         self.webview_widget_focused = false;
         self.location_focus_requested = true;
@@ -827,7 +822,6 @@ impl Gui {
             .active_webview()
             .and_then(|webview| Some(webview.url()?.to_string()));
 
-        // User edited without clicking Go, or is not there yet?
         if self.location_dirty {
             if self.location_left.is_none() || self.location_left == current_url_string {
                 return false;

@@ -1,5 +1,3 @@
-//! USB HID keyboard usages (what `silica.ui.Surface` reports) as winit keys.
-
 use silica_sdk::ui::keymap::KeymapId;
 use smol_str::SmolStr;
 
@@ -12,7 +10,6 @@ pub(super) fn is_modifier(usage: u16) -> bool {
     (FIRST_MODIFIER..=LAST_MODIFIER).contains(&usage)
 }
 
-/// The side-specific modifier a usage is.
 pub(super) fn modifier_key(usage: u16) -> ModifiersKeys {
     match usage {
         0xE0 => ModifiersKeys::LCONTROL,
@@ -109,7 +106,6 @@ pub(super) fn physical(usage: u16) -> PhysicalKey {
     PhysicalKey::Code(code)
 }
 
-/// The key a usage names whatever the layout.
 fn named(usage: u16) -> Option<NamedKey> {
     use NamedKey::*;
     const FUNCTION: [NamedKey; 12] = [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12];
@@ -161,24 +157,17 @@ pub(super) fn location(usage: u16) -> KeyLocation {
     }
 }
 
-/// What one key press or release means.
 pub(super) struct Meaning {
     pub logical: Key,
     pub without_modifiers: Key,
-    /// Text the press types.
     pub text: Option<SmolStr>,
-    /// The same with Ctrl applied.
     pub text_with_all_modifiers: Option<SmolStr>,
 }
 
-/// `ch` is the character the compositor found for the key, 0 when the key has
-/// none or is pressed with Ctrl, Alt or Super: then nothing is typed, and the
-/// key is named by the character the layout gives it.
 pub(super) fn meaning(usage: u16, ch: u32, pressed: bool, shift: bool, ctrl: bool, layout: KeymapId) -> Meaning {
     let typed = char::from_u32(ch).filter(|c| *c != '\0' && !c.is_control());
     let on_layout = |shift: bool| {
         let c = layout.translate(usage, shift, false, false)?;
-        // A layout without Latin letters still has the Latin shortcuts.
         if c.is_ascii() { Some(c) } else { KeymapId::Us.translate(usage, shift, false, false) }
     };
     let character = |c: char| Key::Character(SmolStr::from_iter([c]));

@@ -30,7 +30,6 @@
     pause: {
       buffering: PAUSED,
       playing: PAUSED,
-      // The controls may be made while the event that says this is on its way.
       paused: PAUSED,
       // https://html.spec.whatwg.org/multipage/#playing-the-media-resource
       // > It is possible for a media element to have both ended playback

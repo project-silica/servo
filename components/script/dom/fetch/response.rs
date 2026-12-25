@@ -154,8 +154,6 @@ impl Response {
     }
 
     /// <https://w3c.github.io/ServiceWorker/#cache-put>
-    /// Step 9: the clone of the response, without its body, which the cache gets from reading
-    /// this response’s body.
     pub(crate) fn for_cache(
         &self,
         cx: &mut js::context::JSContext,
@@ -195,17 +193,9 @@ impl Response {
             .as_ref()
             .and_then(|metadata| metadata.cache_response.as_ref())
             .and_then(|cached| cached.opaque_body.clone());
-        // <https://fetch.spec.whatwg.org/#concept-response-clone>
-        // Step 3: If response’s body is non-null, then set newResponse’s body to the result of
-        // cloning response’s body.
-        // Note: put() reads all of response’s body, which nothing else can read then, and keeps
-        // those bytes as the body of the clone.
         Ok((response, opaque_body))
     }
 
-    /// <https://fetch.spec.whatwg.org/#response-create>, given a response from a cache,
-    /// "immutable", and the realm of `global`.
-    /// <https://w3c.github.io/ServiceWorker/#cache-matchall> Step 5.5.2.2.
     pub(crate) fn from_cache(
         cx: &mut js::context::JSContext,
         global: &GlobalScope,
@@ -224,7 +214,6 @@ impl Response {
             ResponseType::Opaque => DOMResponseType::Opaque,
             ResponseType::OpaqueRedirect => DOMResponseType::Opaqueredirect,
         };
-        // A filtered response has no body of its own to show: an opaque one, a null body.
         let body = match (response_type, &*internal.body.lock()) {
             (DOMResponseType::Opaque | DOMResponseType::Opaqueredirect, _) => None,
             (_, ResponseBody::Done(bytes)) => Some(bytes.clone()),
@@ -236,8 +225,6 @@ impl Response {
             })
             .transpose()?;
 
-        // Step 1: Let responseObject be a new Response object with realm.
-        // Step 2: Set responseObject’s response to response.
         let object = reflect_dom_object_with_proto(
             cx,
             Box::new(Response::new_inherited(stream.as_deref())),
@@ -250,8 +237,6 @@ impl Response {
         *object.url.borrow_mut() = response.url().cloned();
         object.url_list.borrow_mut().clone_from(&response.url_list);
         object.redirected.set(internal.url_list.len() > 1);
-        // <https://fetch.spec.whatwg.org/#concept-internal-response>, as the network gave it,
-        // for when the response is put in a cache again.
         if let Ok(FetchMetadata::Unfiltered(mut metadata)) = internal.metadata() {
             metadata.cache_response = Some(Box::new(CacheResponseMetadata {
                 url_list: internal.url_list.clone(),
@@ -263,12 +248,9 @@ impl Response {
             }));
             object.set_network_metadata(metadata);
         }
-        // Step 3: Set responseObject’s headers to a new Headers object with realm, whose
-        // headers list is response’s headers list and guard is guard.
         let headers = object.Headers(cx);
         headers.set_headers(response.headers.clone());
         headers.set_guard(Guard::Immutable);
-        // Step 4: Return responseObject.
         Ok(object)
     }
 }

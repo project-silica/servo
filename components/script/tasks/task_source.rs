@@ -52,7 +52,6 @@ pub(crate) enum TaskSourceName {
     Gamepad,
     /// <https://www.w3.org/TR/geolocation/#dfn-geolocation-task-source>
     Geolocation,
-    /// <https://w3c.github.io/requestidlecallback/#dfn-idle-task-source>
     IdleTask,
     /// <https://w3c.github.io/IntersectionObserver/#intersectionobserver-task-source>
     IntersectionObserver,

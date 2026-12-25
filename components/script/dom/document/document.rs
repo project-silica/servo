@@ -887,8 +887,6 @@ impl Document {
             self.salvageable.set(false);
         }
 
-        // The media of a document that may be shown again only rests while the document is not
-        // fully active, see `set_activity`.
         if !self.salvageable.get() {
             self.clean_up_media_elements(cx.no_gc());
         }

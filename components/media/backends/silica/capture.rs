@@ -2,11 +2,6 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! Native Silica media capture & device monitor:
-//! - `audiod` (`silica.audio.Mixer` v2) for audio outputs and microphone capture
-//! - `uvc` (`silica.camera.Device`) for camera capture
-//! - `silica.session.Picker::request_screencast` (`silica.ui.Screencast`) for screen sharing
-
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -175,7 +170,7 @@ pub fn create_audio_capture_stream(_constraints: MediaTrackConstraintSet) -> Opt
         if cap_ep == 0 {
             return None;
         }
-        let ring = OwnedMem::new(15)?; // 32 KiB caller-lent capture ring
+        let ring = OwnedMem::new(15)?;
         let events = OwnedObject::new(ObjectType::Notification, 0)?;
         let cap_frames = ((ring.len() - HEADER_BYTES) / 8) as u32;
         unsafe {
@@ -234,7 +229,7 @@ pub fn create_video_capture_stream(_constraints: MediaTrackConstraintSet) -> Opt
         if modes.modes.is_empty() {
             return None;
         }
-        let ring = OwnedMem::new(22)?; // 4 MiB caller-lent camera frame ring
+        let ring = OwnedMem::new(22)?;
         let ready = OwnedObject::new(ObjectType::Notification, 0)?;
         let _opened = client
             .open_stream(0, ring.derive_frame(true)?, ready.derive(rights::WRITE, 1)?)
@@ -250,7 +245,7 @@ pub fn create_video_capture_stream(_constraints: MediaTrackConstraintSet) -> Opt
                     let _ = wait_notification(ready.slot(), WaitMode::TimeoutNs(50_000_000));
                     match client.next_frame() {
                         Ok(_) => {},
-                        Err(_) => break, // revoked or closed
+                        Err(_) => break,
                     }
                 }
                 let _ = client.stop();

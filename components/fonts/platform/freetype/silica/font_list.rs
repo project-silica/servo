@@ -2,11 +2,6 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! Native Silica OS font discovery over `/fonts` (`fonts:ro` signed OS font bundle).
-//!
-//! Parses TrueType/OpenType/TTC metadata directly with `read-fonts` and `skrifa` —
-//! zero `fontconfig` or external C XML parsers.
-
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -100,8 +95,6 @@ fn collect_font_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The tables of a font that say what it is called, how it looks and which
-/// characters it has.
 const DESCRIBING_TABLES: [&[u8; 4]; 6] = [b"OS/2", b"cmap", b"head", b"maxp", b"name", b"post"];
 
 fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
@@ -119,14 +112,12 @@ fn be_u32(bytes: &[u8], at: usize) -> u32 {
     u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
-/// Where each font of `file` starts: a collection holds several.
 fn face_offsets(file: &File) -> io::Result<Vec<u64>> {
     let mut header = [0; 12];
     read_exact_at(file, &mut header, 0)?;
     if &header[..4] != b"ttcf" {
         return Ok(vec![0]);
     }
-    // A face is told apart by 16 bits.
     let count = be_u32(&header, 8).min(u16::MAX as u32) as usize;
     let mut offsets = vec![0; count * 4];
     read_exact_at(file, &mut offsets, 12)?;
@@ -135,9 +126,6 @@ fn face_offsets(file: &File) -> io::Result<Vec<u64>> {
         .collect())
 }
 
-/// The font at `start` of `file` with nothing but its [`DESCRIBING_TABLES`].
-/// The outlines, which are nearly all of a file, are read when the font is
-/// used, not by every process that asks which fonts there are.
 fn read_description(file: &File, start: u64) -> io::Result<Vec<u8>> {
     const HEADER: usize = 12;
     const RECORD: usize = 16;
@@ -172,7 +160,6 @@ fn read_description(file: &File, start: u64) -> io::Result<Vec<u8>> {
 }
 
 fn extract_family_name(font: &FontRef<'_>) -> Option<String> {
-    // Prefer Typographic Family (16), then standard Family Name (1).
     for id in [StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FAMILY_NAME] {
         let mut iter = font.localized_strings(id);
         let english = iter

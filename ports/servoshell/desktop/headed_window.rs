@@ -521,7 +521,6 @@ impl HeadedWindow {
         webview.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(point.into())));
     }
 
-    /// Give the address bar keyboard focus, whatever has it now.
     fn focus_location(&self) {
         self.gui.borrow_mut().focus_location();
         self.winit_window.request_redraw();

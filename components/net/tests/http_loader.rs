@@ -2467,12 +2467,10 @@ fn test_backpressure_following_redirect() {
     });
 }
 
-/// Counts the bytes of a response as they arrive, and looks at each of them.
 #[derive(Default)]
 struct CountingFetchTarget {
     received: usize,
     finished: bool,
-    /// Told when the first bytes are here.
     started: Option<oneshot::Sender<()>>,
 }
 
@@ -2496,9 +2494,6 @@ impl FetchTaskTarget for CountingFetchTarget {
     fn process_response_length_hint(&mut self, _: &Request, _: usize) {}
 }
 
-/// Fetches a cacheable body of `length` bytes twice and says how often the server was asked for
-/// it. The second fetch begins when the first has ended, or while its body is on its way. Both
-/// must be given all of it.
 fn times_asked_for_body(length: usize, says_its_length: bool, on_its_way: bool) -> usize {
     let body: Vec<u8> = (0..length).map(|i| (i % 251) as u8).collect();
     let body = Bytes::from(body);

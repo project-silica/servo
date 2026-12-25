@@ -48,13 +48,11 @@ CXX_x86_64_pc_windows_msvc = "clang-cl.exe"
 CC_aarch64_pc_windows_msvc = "clang-cl.exe"
 CXX_aarch64_pc_windows_msvc = "clang-cl.exe"
 
-# Native amd64-projectsilica-silica cross-build (zero hardcoded host paths, zero Linux shims).
 CC_amd64_projectsilica_silica = { value = "../target/llvm-silica/bin/clang", relative = true }
 CXX_amd64_projectsilica_silica = { value = "../target/llvm-silica/bin/clang++", relative = true }
 AR_amd64_projectsilica_silica = { value = "../target/llvm-silica/bin/llvm-ar", relative = true }
 RANLIB_amd64_projectsilica_silica = { value = "../target/llvm-silica/bin/llvm-ranlib", relative = true }
 CXXSTDLIB_amd64_projectsilica_silica = "c++"
-# bindgen must parse headers with the compiler that builds them.
 LIBCLANG_PATH = { value = "../target/llvm-silica/lib", relative = true }
 CLANG_PATH = { value = "../target/llvm-silica/bin/clang", relative = true }
 SILICA_SYSROOT = { value = "../target/sysroot-amd64-projectsilica-silica", relative = true }

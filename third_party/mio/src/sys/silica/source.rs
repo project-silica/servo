@@ -4,8 +4,6 @@ use std::os::fd::RawFd;
 use super::Selector;
 use crate::{Interest, Registry, Token};
 
-/// Where a source is registered, to wait for it again when it has no more to
-/// give (see [`super::selector`]).
 #[derive(Debug)]
 pub(crate) struct IoSourceState(Option<Registration>);
 
@@ -77,8 +75,6 @@ impl IoSourceState {
     }
 }
 
-/// A source dropped while it is registered closes its descriptor, and the
-/// next to have its number is another's.
 impl Drop for IoSourceState {
     fn drop(&mut self) {
         if let Some(r) = self.0.take() {

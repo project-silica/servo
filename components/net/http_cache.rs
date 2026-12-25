@@ -159,12 +159,10 @@ impl CachedResource {
         self.body.lock().is_done()
     }
 
-    /// Whether the body was too large to be kept: the resource is of no use.
     fn was_streamed(&self) -> bool {
         *self.body.lock() == ResponseBody::Streamed
     }
 
-    /// The memory its body takes.
     fn body_bytes(&self) -> u64 {
         match *self.body.lock() {
             ResponseBody::Receiving(ref body) | ResponseBody::Done(ref body) => {
@@ -284,18 +282,12 @@ pub(crate) struct CachedResponse {
     pub revalidation_guard: StdArc<AtomicBool>,
 }
 
-/// The bodies the memory cache keeps, together.
 const CACHE_BYTES: u64 = 64 * 1024 * 1024;
-/// Each part of the cache evicts for itself, so that none can keep more than its share: enough
-/// for the largest body kept ([`crate::http_loader`]).
 const CACHE_PARTS: usize = 4;
 
-/// The resources cached for a url.
 #[derive(Clone, Debug)]
 pub struct CacheEntry {
     resources: StdArc<TokioRwLock<Vec<CachedResource>>>,
-    /// The memory their bodies took when last counted. The cache adds and subtracts by this, so
-    /// it changes only through [`Cache::entry`].
     bytes: u64,
 }
 
@@ -316,7 +308,6 @@ impl std::ops::Deref for CacheEntry {
     }
 }
 
-/// Weighs an entry one, and one more for each share of [`CACHE_BYTES`] its bodies take.
 #[derive(Clone)]
 pub struct BodyWeighter {
     bytes_per_weight: u64,
@@ -429,7 +420,6 @@ impl HttpCache {
         }
     }
 
-    /// Empties the memory cache, into the disk cache if there is one.
     pub async fn release_memory(&self) {
         self.drain_to_disk().await;
         if self.disk_cache.is_none() {
@@ -1134,8 +1124,6 @@ impl HttpCache {
         self.notify_awaiting_consumers(&cached_resources, response)
             .await;
 
-        // The bodies are what they will be: what they take counts from now on, and one that was
-        // too large to be kept goes.
         let bytes = {
             let mut cached_resources = cached_resources.write().await;
             cached_resources.retain(|resource| !resource.was_streamed());
@@ -1144,7 +1132,6 @@ impl HttpCache {
                 .map(CachedResource::body_bytes)
                 .sum()
         };
-        // (Not waiting for whoever is about to put another entry there.)
         self.entries
             .entry(&entry_key, Some(Duration::ZERO), |_, entry| {
                 if StdArc::ptr_eq(&entry.resources, &cached_resources.resources) {
@@ -1180,7 +1167,6 @@ impl HttpCache {
                 // TODO: Wake-up only one consumer, and make it the producer on which others wait.
                 Data::Cancelled
             } else if cached_resource.was_streamed() {
-                // Each finds out, and starts a new network request.
                 Data::Done
             } else {
                 match *cached_resource.body.lock() {

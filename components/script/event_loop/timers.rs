@@ -458,7 +458,6 @@ impl OneshotTimers {
         Some(timer.root(cx))
     }
 
-    /// How long until the next timer is due (zero if it is overdue), if any is set.
     pub(crate) fn time_until_next_timer(&self) -> Option<Duration> {
         let next = self.timers.borrow().back()?.data.scheduled_for;
         Some(next.saturating_duration_since(self.base_time()))

@@ -131,7 +131,6 @@ pub enum EmbedderToConstellationMessage {
     SetNetworkOnlineState(bool),
     /// Stores the http cache to disk and sends a message back when it is done.
     StoreCacheToDisk(GenericSender<()>),
-    /// The system is short of memory: give back what can be made or fetched again.
     ReleaseMemory,
 }
 

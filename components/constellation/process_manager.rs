@@ -40,8 +40,6 @@ impl Process {
             },
             #[cfg(target_os = "silica")]
             Self::SilicaIsolated { child, .. } => {
-                // Dropping `ChildProc` invokes O(1) capability revocation and
-                // reclaims all child memory and threads.
                 let _ = child.take();
             },
         }

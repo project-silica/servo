@@ -366,7 +366,6 @@ impl MediaInstance for AudioContext {
     }
 
     fn resume(&self) -> Result<(), MediaInstanceError> {
-        // The page may have suspended it itself.
         if self.state.get() != ProcessingState::Running {
             return Ok(());
         }

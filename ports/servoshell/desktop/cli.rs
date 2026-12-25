@@ -10,7 +10,6 @@ use crate::panic_hook;
 use crate::prefs::{ArgumentParsingResult, parse_command_line_arguments};
 
 pub fn main() {
-    // SAFETY: nothing has started a thread yet.
     #[cfg(target_os = "silica")]
     unsafe {
         crate::prefs::use_temporary_directory()

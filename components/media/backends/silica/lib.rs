@@ -2,14 +2,6 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! Native Silica OS media backend for Servo (`servo-media-silica`).
-//!
-//! Connects Servo's media traits directly to Silica's capability-scoped OS services:
-//! - Audio playback & capture -> `audiod` (`silica.audio.Mixer` v2, zero idle wakeups)
-//! - Audio/video demux & decode -> isolated `media-decoder` sandbox (`silica.media.Session`)
-//! - Camera & screen capture -> `uvc` (`silica.camera.Device`) & `silica.ui.Screencast`
-//! - WebRTC -> native UDP ICE + SDP + DataChannel/media transport
-
 mod audio_decoder;
 mod audio_sink;
 mod capture;
@@ -55,7 +47,6 @@ static NEXT_INSTANCE_ID: AtomicUsize = AtomicUsize::new(1);
 
 #[derive(Default)]
 pub struct SilicaBackend {
-    /// The players and audio contexts of each page.
     instances: Mutex<HashMap<ClientContextId, Vec<Weak<Mutex<dyn MediaInstance>>>>>,
 }
 
@@ -76,7 +67,6 @@ impl SilicaBackend {
     ) {
         let instances = self.instances.lock().unwrap().get(page).cloned();
         for instance in instances.iter().flatten().filter_map(Weak::upgrade) {
-            // One that does not hear this has ended.
             let _ = action(&*instance.lock().unwrap());
         }
     }

@@ -2929,8 +2929,6 @@ impl HTMLMediaElement {
         }
 
         // <https://html.spec.whatwg.org/multipage/#dom-media-seek>
-        // Step 12. The media data for the new playback position is available. After the end of
-        // playback there was only current data.
         if self.ready_state.get() == ReadyState::HaveCurrentData {
             self.change_ready_state(cx, ReadyState::HaveEnoughData);
         }

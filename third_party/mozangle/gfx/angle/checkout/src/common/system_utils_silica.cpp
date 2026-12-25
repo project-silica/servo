@@ -4,12 +4,6 @@
 // found in the LICENSE file.
 //
 
-// system_utils_silica.cpp: what ANGLE's shader translator asks of Silica.
-//
-// A program on Silica is given directories by name and is not itself a file
-// in one, so there is no path to the program and no directory everyone may
-// put temporary files in.
-
 #include "system_utils.h"
 
 #include <dlfcn.h>
@@ -81,7 +75,6 @@ std::string GetEnvironmentVar(const char *variableName)
     return value == nullptr ? std::string() : std::string(value);
 }
 
-// Libraries are the program's own, found by name.
 void *OpenSystemLibraryWithExtensionAndGetError(const char *libraryName,
                                                 SearchType searchType,
                                                 std::string *errorOut)
@@ -117,4 +110,4 @@ void BreakDebugger()
 {
     abort();
 }
-}  // namespace angle
+}

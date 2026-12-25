@@ -54,7 +54,6 @@ trait CacheStorageEngine {
         proxy_map: &StorageProxyMap,
     ) -> Result<bool, CacheStorageError<Self::Error>>;
 
-    /// <https://w3c.github.io/ServiceWorker/#cache-storage-match>
     fn match_response(
         &self,
         origin: &ImmutableOrigin,
@@ -121,23 +120,17 @@ fn request_matches_cached_item(
 }
 
 impl RequestResponseList {
-    /// <https://w3c.github.io/ServiceWorker/#query-cache-algorithm>, with a null request standing
-    /// for every entry, as the callers do when their request is omitted.
     fn query<'a>(
         &'a self,
         request: Option<&'a RequestBuilder>,
         options: &'a CacheQueryOptions,
     ) -> impl Iterator<Item = &'a (RequestBuilder, CachedResponse)> {
-        // Step 3: If the optional argument targetStorage is omitted, set storage to the relevant
-        // request response list.
-        // Step 5: For each requestResponse of storage:
         self.list
             .iter()
             .filter(move |(cached_request, cached_response)| {
                 // Step 5.1: Let cachedRequest be requestResponse’s request.
                 // Step 5.2: Let cachedResponse be requestResponse’s response.
                 // Step 5.3: If Request Matches Cached Item with requestQuery, cachedRequest,
-                // cachedResponse, and options returns true, then add them to resultList.
                 request.is_none_or(|query| {
                     request_matches_cached_item(
                         query,
@@ -149,66 +142,33 @@ impl RequestResponseList {
             })
     }
 
-    /// <https://w3c.github.io/ServiceWorker/#cache-keys>
-    /// The parallel steps.
     fn keys(
         &self,
         request: Option<&RequestBuilder>,
         options: &CacheQueryOptions,
     ) -> Vec<RequestBuilder> {
-        // Step 5.1: Let requests be an empty list.
-        // Step 5.2: If the optional argument request is omitted, then:
-        // Step 5.2.1: For each requestResponse of the relevant request response list:
-        // Step 5.2.1.1: Add requestResponse’s request to requests.
-        // Step 5.3: Else:
-        // Step 5.3.1: Let requestResponses be the result of running Query Cache with r and
-        // options.
-        // Step 5.3.2: For each requestResponse of requestResponses:
-        // Step 5.3.2.1: Add requestResponse’s request to requests.
         self.query(request, options)
             .map(|(cached_request, _)| cached_request.clone())
             .collect()
     }
 
-    /// <https://w3c.github.io/ServiceWorker/#cache-matchall>
-    /// The parallel steps.
     fn match_all(
         &self,
         request: Option<&RequestBuilder>,
         options: &CacheQueryOptions,
     ) -> Vec<CachedResponse> {
-        // Step 5.1: Let responses be an empty list.
-        // Step 5.2: If the optional argument request is omitted, then:
-        // Step 5.2.1: For each requestResponse of the relevant request response list:
-        // Step 5.2.1.1: Add a copy of requestResponse’s response to responses.
-        // Step 5.3: Else:
-        // Step 5.3.1: Let requestResponses be the result of running Query Cache with r and
-        // options.
-        // Step 5.3.2: For each requestResponse of requestResponses:
-        // Step 5.3.2.1: Add a copy of requestResponse’s response to responses.
         self.query(request, options)
             .map(|(_, cached_response)| cached_response.clone())
             .collect()
     }
 
     /// <https://w3c.github.io/ServiceWorker/#batch-cache-operations-algorithm>
-    /// for operations of type "put".
     fn put(
         &mut self,
         entries: Vec<(RequestBuilder, CachedResponse)>,
     ) -> Result<(), CacheOperationError> {
-        // Step 4: Try running the following substeps atomically:
-        // Note: every exception these steps throw depends on the operations alone, so they are
-        // all checked before cache changes, and cache never needs to be restored from a
-        // backupCache (Step 2, Step 5).
         let defaults = CacheQueryOptions::default();
-        // Step 3: Let addedItems be an empty list.
-        // Step 4.2: For each operation in operations:
         for (index, (request, _)) in entries.iter().enumerate() {
-            // Step 4.2.3: If the result of running Query Cache with operation’s request,
-            // operation’s options, and addedItems is not empty, throw an "InvalidStateError"
-            // DOMException.
-            // Note: operation’s options is null for "put", which matches with the defaults.
             if entries[..index]
                 .iter()
                 .any(|(added_request, added_response)| {
@@ -224,9 +184,6 @@ impl RequestResponseList {
                     "Two of the requests to add match each other".into(),
                 ));
             }
-            // Step 4.2.6.3: If r’s url’s scheme is not one of "http" and "https", throw a
-            // TypeError.
-            // Step 4.2.6.4: If r’s method is not `GET`, throw a TypeError.
             if !matches!(request.url.scheme(), "http" | "https") || request.method != Method::GET {
                 return Err(CacheOperationError::Type(
                     "Cache.put requires an HTTP(S) GET request".into(),
@@ -234,10 +191,6 @@ impl RequestResponseList {
             }
         }
         for (request, response) in entries {
-            // Step 4.2.6.6: Set requestResponses to the result of running Query Cache with
-            // operation’s request.
-            // Step 4.2.6.7: For each requestResponse of requestResponses:
-            // Step 4.2.6.7.1: Remove the item whose value matches requestResponse from cache.
             self.list.retain(|(cached_request, cached_response)| {
                 !request_matches_cached_item(
                     &request,
@@ -246,21 +199,13 @@ impl RequestResponseList {
                     &defaults,
                 )
             });
-            // Step 4.2.6.8: Append operation’s request/operation’s response to cache.
-            // Step 4.2.6.10: Append operation’s request/operation’s response to addedItems.
             self.list.push((request, response));
         }
         Ok(())
     }
 
-    /// <https://w3c.github.io/ServiceWorker/#batch-cache-operations-algorithm>
-    /// for one operation of type "delete". Returns whether it removed an entry.
     fn delete(&mut self, request: &RequestBuilder, options: &CacheQueryOptions) -> bool {
         let before = self.list.len();
-        // Step 4.2.5.1: Set requestResponses to the result of running Query Cache with
-        // operation’s request and operation’s options.
-        // Step 4.2.5.2: For each requestResponse in requestResponses:
-        // Step 4.2.5.2.1: Remove the item whose value matches requestResponse from cache.
         self.list.retain(|(cached_request, cached_response)| {
             !request_matches_cached_item(
                 request,
@@ -297,8 +242,6 @@ impl PendingCacheOperation {
                 options,
                 callback,
             } => {
-                // <https://w3c.github.io/ServiceWorker/#cache-matchall>
-                // Step 5: Run these substeps in parallel:
                 let responses = self.cache.lock().match_all(request.as_deref(), &options);
                 (
                     callback,
@@ -320,9 +263,6 @@ impl PendingCacheOperation {
                 options,
                 callback,
             } => {
-                // <https://w3c.github.io/ServiceWorker/#cache-delete>
-                // Step 10.2: Let requestResponses be the result of running Batch Cache
-                // Operations with operations.
                 let deleted = self.cache.lock().delete(&request, &options);
                 (callback, CacheOperationResponse::DeleteResult(Ok(deleted)))
             },
@@ -358,8 +298,6 @@ impl Drop for PendingCacheOperation {
     }
 }
 
-/// <https://w3c.github.io/ServiceWorker/#dfn-request-response-list>, with the handle script
-/// reaches it through.
 struct Cache {
     handle: CacheHandle,
     list: Arc<Mutex<RequestResponseList>>,
@@ -509,8 +447,6 @@ impl CacheStorageEngine for MemCacheStorageEngine {
         Ok(has)
     }
 
-    /// <https://w3c.github.io/ServiceWorker/#cache-storage-match>
-    /// The parallel steps, up to running match() of each cache.
     fn match_response(
         &self,
         origin: &ImmutableOrigin,
@@ -522,23 +458,10 @@ impl CacheStorageEngine for MemCacheStorageEngine {
             return Vec::new();
         };
         match cache_name {
-            // Step 1: If options["cacheName"] exists, then:
-            // Step 1.1.1: For each cacheName → cache of the relevant name to cache map:
-            // Step 1.1.1.1: If options["cacheName"] matches cacheName, then:
-            // Step 1.1.1.1.1: Resolve promise with the result of running the algorithm
-            // specified in match(request, options) method of Cache interface with request and
-            // options (providing a new Cache object representing cache).
-            // Step 1.1.2: Resolve promise with undefined.
             Some(name) => caches
                 .get(name)
                 .map(|cache| cache.list.lock().match_all(Some(request), options))
                 .unwrap_or_default(),
-            // Step 2: Else:
-            // Step 2.2.1: For each cacheName → cache of the relevant name to cache map:
-            // Step 2.2.1.1: Set promise to the result of running the algorithm specified in
-            // match(request, options) method of Cache interface with request and options.
-            // Step 2.2.1.2: If the result of promise is not undefined, resolve with it.
-            // Note: match() takes the first of the matched responses in script.
             None => caches
                 .values()
                 .map(|cache| cache.list.lock().match_all(Some(request), options))
@@ -700,8 +623,6 @@ where
                     callback,
                     origin,
                 } => {
-                    // <https://w3c.github.io/ServiceWorker/#cache-storage-match>
-                    // Step 1.1, Step 2.2: Run these substeps in parallel:
                     let responses = self.engine.match_response(
                         &origin,
                         cache_name.as_deref(),
@@ -779,7 +700,6 @@ mod tests {
         cache.put(vec![(request(a), response(a, "1"))]).unwrap();
         cache.put(vec![(request(b), response(b, "2"))]).unwrap();
         cache.put(vec![(request(a), response(a, "3"))]).unwrap();
-        // The new entry for a goes to the end, after b.
         assert_eq!(bodies(cache.match_all(None, &defaults())), ["2", "3"]);
         assert_eq!(
             bodies(cache.match_all(Some(&request(a)), &defaults())),
@@ -799,7 +719,6 @@ mod tests {
         let url = "https://example.com/a?x=1#f";
         cache.put(vec![(request(url), response(url, "1"))]).unwrap();
 
-        // The fragment never counts; the query does unless ignoreSearch.
         let other_fragment = request("https://example.com/a?x=1#g");
         assert_eq!(cache.match_all(Some(&other_fragment), &defaults()).len(), 1);
         let other_query = request("https://example.com/a?x=2");
@@ -849,7 +768,6 @@ mod tests {
         let a = "https://example.com/a";
         cache.put(vec![(request(a), response(a, "kept"))]).unwrap();
 
-        // Two operations for the same request: InvalidStateError.
         let b = "https://example.com/b";
         let duplicate = cache.put(vec![
             (request(b), response(b, "1")),
@@ -862,7 +780,6 @@ mod tests {
         ));
         assert_eq!(bodies(cache.match_all(None, &defaults())), ["kept"]);
 
-        // A request that is not a GET of http(s): TypeError.
         let post = request(a).method(Method::POST);
         let not_get = cache.put(vec![
             (request(b), response(b, "1")),
@@ -890,7 +807,6 @@ mod tests {
         assert!(cache.delete(&request(a), &defaults()));
         assert!(!cache.delete(&request(a), &defaults()));
         assert_eq!(bodies(cache.match_all(None, &defaults())), ["2"]);
-        // ignoreSearch removes every entry of the path.
         cache.put(vec![(request(a), response(a, "1"))]).unwrap();
         let ignore_search = CacheQueryOptions {
             ignore_search: true,
@@ -905,8 +821,6 @@ mod tests {
         let mut cache = RequestResponseList { list: Vec::new() };
         let a = "https://example.com/a";
         cache.put(vec![(request(a), response(a, "1"))]).unwrap();
-        // The cached requests are all GET; Request Matches Cached Item checks the cached
-        // request’s method, so a query with another method matches them.
         let head = request(a).method(Method::HEAD);
         assert_eq!(cache.match_all(Some(&head), &defaults()).len(), 1);
     }

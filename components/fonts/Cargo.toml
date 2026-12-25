@@ -85,7 +85,6 @@ fontconfig_sys = { workspace = true }
 xml = { workspace = true }
 
 [target.'cfg(any(target_os = "android", target_env = "ohos", target_os = "silica"))'.dependencies]
-# Always bundle freetype on android, openharmony, and silica
 freetype-sys = { workspace = true, features = ["bundled"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
