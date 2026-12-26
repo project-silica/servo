@@ -18,13 +18,3 @@ jobs:
         if grep -E 'home:rw|session:control' silica-app.toml; then exit 1; fi
         export CARGO_TARGET_DIR=$RUNNER_TEMP/servo
         "$SILICA_CARGO" check --target amd64-projectsilica-silica -p servo-media-silica
-  asked:
-    name: Verify Servo inputs for amd64-projectsilica-silica
-    needs: check
-    if: always()
-    runs-on: ubuntu-26.04
-    timeout-minutes: 1
-    steps:
-      - run: test "$CHECK" = success
-        env:
-          CHECK: ${{ needs.check.result }}
