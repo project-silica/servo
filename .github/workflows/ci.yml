@@ -1,35 +1,20 @@
 name: CI
-
 on:
-  push:
-    branches: [main, silica-port]
   pull_request:
+  workflow_dispatch:
+  push:
     branches: [main]
-
+permissions:
+  contents: read
 jobs:
-  check-silica:
-    name: Verify Servo inputs for amd64-projectsilica-silica
-    runs-on: ubuntu-26.04
-    steps:
-      - name: Checkout servo
-        uses: actions/checkout@v4
-        with:
-          path: servo
-
-      - name: Checkout Silica OS tooling
-        run: |
-          git clone --depth 1 "https://github.com/project-silica/os.git" os
-
-      - name: Verify target purity
-        env:
-          SILICA_WS: ${{ github.workspace }}
-          SILICA_CONTAINED: "1"
-        run: |
-          bash os/tools/check-target-purity.sh
-
-      - name: Validate silica-app.toml manifest
-        run: |
-          test -f servo/silica-app.toml
-          grep -q 'id = "servo"' servo/silica-app.toml
-          grep -q 'silica-gpu' servo/silica-app.toml
-          if grep -Eq 'home:rw|session:control' servo/silica-app.toml; then exit 1; fi
+  check:
+    uses: project-silica/.github/.github/workflows/alone.yml@main
+    with:
+      repo: servo
+      compiler: true
+      first: |
+        grep -q 'id = "servo"' silica-app.toml
+        grep -q 'silica-gpu' silica-app.toml
+        if grep -E 'home:rw|session:control' silica-app.toml; then exit 1; fi
+        export CARGO_TARGET_DIR=$RUNNER_TEMP/servo
+        "$SILICA_CARGO" check --target amd64-projectsilica-silica -p servo-media-silica

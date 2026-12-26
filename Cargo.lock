@@ -5223,6 +5223,9 @@ dependencies = [
 [[package]]
 name = "media-ring"
 version = "0.1.0"
+dependencies = [
+ "silica-native",
+]
 
 [[package]]
 name = "memchr"
@@ -10151,6 +10154,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "silica-accel"
+version = "0.0.0"
+dependencies = [
+ "silica-formats",
+]
+
+[[package]]
 name = "silica-audio"
 version = "0.0.0"
 dependencies = [
@@ -10161,6 +10171,7 @@ dependencies = [
 name = "silica-crypto"
 version = "0.0.0"
 dependencies = [
+ "silica-accel",
  "silica-formats",
 ]
 
@@ -10184,6 +10195,10 @@ name = "silica-idlc"
 version = "0.0.0"
 
 [[package]]
+name = "silica-interfaces"
+version = "0.0.0"
+
+[[package]]
 name = "silica-native"
 version = "0.0.0"
 dependencies = [
@@ -10195,6 +10210,7 @@ dependencies = [
 name = "silica-pkg"
 version = "0.0.0"
 dependencies = [
+ "silica-crypto",
  "silica-formats",
  "silica-fs",
  "silica-protocols",
@@ -10203,6 +10219,9 @@ dependencies = [
 [[package]]
 name = "silica-png"
 version = "0.0.0"
+dependencies = [
+ "silica-accel",
+]
 
 [[package]]
 name = "silica-protocols"
@@ -10210,6 +10229,7 @@ version = "0.0.0"
 dependencies = [
  "silica-idl-rt",
  "silica-idlc",
+ "silica-interfaces",
 ]
 
 [[package]]

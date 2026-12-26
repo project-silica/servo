@@ -38,17 +38,9 @@ impl DecodeSession {
         let memory = |bits| OwnedMem::new(bits).ok_or(io::ErrorKind::OutOfMemory);
         let (input_mem, frames_mem, audio_mem) =
             (memory(INPUT_BITS)?, memory(NO_FRAMES_BITS)?, memory(AUDIO_BITS)?);
-        let (input, frames, audio) = unsafe {
-            (
-                BitstreamRing::init(input_mem.as_mut_ptr(), input_mem.len()),
-                VideoPool::init(
-                    frames_mem.as_mut_ptr(),
-                    frames_mem.len(),
-                    PixelFmt::Bgra8888,
-                ),
-                AudioRing::init(audio_mem.as_mut_ptr(), audio_mem.len()),
-            )
-        };
+        let input = BitstreamRing::init(input_mem.region());
+        let frames = VideoPool::init(frames_mem.region(), PixelFmt::Bgra8888);
+        let audio = AudioRing::init(audio_mem.region());
         let (Some(input), Some(frames), Some(audio)) = (input, frames, audio) else {
             return Err(io::ErrorKind::InvalidInput.into());
         };
@@ -114,9 +106,7 @@ impl DecodeSession {
         let bits =
             VideoPool::required_frame_bits(PixelFmt::Bgra8888, width, height).ok_or(Failed)?;
         let memory = OwnedMem::new(bits).ok_or(Failed)?;
-        let frames =
-            unsafe { VideoPool::init(memory.as_mut_ptr(), memory.len(), PixelFmt::Bgra8888) }
-                .ok_or(Failed)?;
+        let frames = VideoPool::init(memory.region(), PixelFmt::Bgra8888).ok_or(Failed)?;
         self.client
             .reconfigure_video(
                 PixelFormat::Bgra8888,

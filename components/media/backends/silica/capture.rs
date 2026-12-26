@@ -173,10 +173,8 @@ pub fn create_audio_capture_stream(_constraints: MediaTrackConstraintSet) -> Opt
         let ring = OwnedMem::new(15)?;
         let events = OwnedObject::new(ObjectType::Notification, 0)?;
         let cap_frames = ((ring.len() - HEADER_BYTES) / 8) as u32;
-        unsafe {
-            std::ptr::write_bytes(ring.as_mut_ptr(), 0, HEADER_BYTES);
-            (ring.as_mut_ptr().add(OFF_CAPACITY) as *mut u32).write_volatile(cap_frames);
-        }
+        ring.region().write_bytes(0, &[0; HEADER_BYTES]);
+        ring.region().write32(OFF_CAPACITY, cap_frames);
         let mut client = mixer::Client::<NativeChannel, CapHandle>::from(NativeChannel::new(cap_ep));
         let rep = client
             .open_capture(
@@ -199,11 +197,8 @@ pub fn create_audio_capture_stream(_constraints: MediaTrackConstraintSet) -> Opt
                     if wait_notification(events.slot(), WaitMode::TimeoutNs(50_000_000)).is_none() {
                         continue;
                     }
-                    unsafe {
-                        let base = ring.as_mut_ptr();
-                        let w = (base.add(OFF_WRITE_POS) as *const u32).read_volatile();
-                        (base.add(OFF_READ_POS) as *mut u32).write_volatile(w);
-                    }
+                    let written = ring.region().load_acquire32(OFF_WRITE_POS);
+                    ring.region().store_release32(OFF_READ_POS, written);
                 }
                 let _ = client.close_stream(stream_id);
             });
