@@ -2,8 +2,6 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::sync::atomic::{AtomicU32, Ordering};
-
 use silica_audio::{HEADER_BYTES, OFF_CAPACITY, OFF_READ_POS, OFF_WAKE_FLAGS, OFF_WRITE_POS};
 use silica_native::{
     CapHandle, NativeChannel, OwnedMem, OwnedObject, grant_slot, rights, signal_notification,
@@ -36,8 +34,7 @@ impl Playback {
         let ring = OwnedMem::new(ring_bits)?;
         let capacity = ((ring.len() - HEADER_BYTES) / (CHANNELS * 4)) as u32;
         let mut client = mixer::Client::from(NativeChannel::new(service));
-        let word = |offset| Self::word_of(&ring, offset);
-        word(OFF_CAPACITY).store(capacity, Ordering::Release);
+        ring.region().store_release32(OFF_CAPACITY, capacity);
         let opened = client
             .open_playback_v2(
                 label,
@@ -60,17 +57,16 @@ impl Playback {
         })
     }
 
-    fn word_of(ring: &OwnedMem, offset: usize) -> &AtomicU32 {
-        unsafe { AtomicU32::from_ptr(ring.as_mut_ptr().add(offset).cast()) }
+    fn load(&self, offset: usize) -> u32 {
+        self.ring.region().load_acquire32(offset)
     }
 
-    fn word(&self, offset: usize) -> &AtomicU32 {
-        Self::word_of(&self.ring, offset)
+    fn store(&self, offset: usize, value: u32) {
+        self.ring.region().store_release32(offset, value);
     }
 
     pub(crate) fn set_signals(&self, on: bool) {
-        self.word(OFF_WAKE_FLAGS)
-            .store(u32::from(on), Ordering::Release);
+        self.store(OFF_WAKE_FLAGS, u32::from(on));
     }
 
     pub(crate) fn period_frames(&self) -> u32 {
@@ -78,14 +74,13 @@ impl Playback {
     }
 
     pub(crate) fn queued_frames(&self) -> u32 {
-        let written = self.word(OFF_WRITE_POS).load(Ordering::Relaxed);
-        let queued = written.wrapping_sub(self.word(OFF_READ_POS).load(Ordering::Acquire));
+        let queued = self.load(OFF_WRITE_POS).wrapping_sub(self.load(OFF_READ_POS));
         if queued > self.capacity { 0 } else { queued }
     }
 
     pub(crate) fn write(&self, samples: &[f32]) -> usize {
-        let taken = self.word(OFF_READ_POS).load(Ordering::Acquire);
-        let mut written = self.word(OFF_WRITE_POS).load(Ordering::Relaxed);
+        let taken = self.load(OFF_READ_POS);
+        let mut written = self.load(OFF_WRITE_POS);
         if written.wrapping_sub(taken) > self.capacity {
             written = taken;
         }
@@ -94,21 +89,15 @@ impl Playback {
         if frames == 0 {
             return 0;
         }
+        let region = self.ring.region();
         for (i, frame) in samples.chunks_exact(CHANNELS).take(frames).enumerate() {
             let slot = (written.wrapping_add(i as u32) % self.capacity) as usize;
             for (channel, sample) in frame.iter().enumerate() {
                 let offset = HEADER_BYTES + (slot * CHANNELS + channel) * 4;
-                unsafe {
-                    self.ring
-                        .as_mut_ptr()
-                        .add(offset)
-                        .cast::<f32>()
-                        .write_volatile(sample.clamp(-1., 1.))
-                }
+                region.write32(offset, sample.clamp(-1., 1.).to_bits());
             }
         }
-        self.word(OFF_WRITE_POS)
-            .store(written.wrapping_add(frames as u32), Ordering::Release);
+        self.store(OFF_WRITE_POS, written.wrapping_add(frames as u32));
         signal_notification(self.wake.slot());
         frames
     }
@@ -116,9 +105,7 @@ impl Playback {
     pub(crate) fn take_back(&self) -> u32 {
         let queued = self.queued_frames();
         let back = queued.saturating_sub(self.period * 2);
-        let written = self.word(OFF_WRITE_POS).load(Ordering::Relaxed);
-        self.word(OFF_WRITE_POS)
-            .store(written.wrapping_sub(back), Ordering::Release);
+        self.store(OFF_WRITE_POS, self.load(OFF_WRITE_POS).wrapping_sub(back));
         back
     }
 

@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# Native Silica OS build & packaging script for Servo (`project-silica/servo`).
-#
-# Builds the dynamic PIE `servoshell` binary for `amd64-projectsilica-silica` against
-# the Silica LLVM/mlibc sysroot and Mesa Zink/Venus GPU stack, verifies ELF target
-# purity (PT_INTERP=/lib/ld.so, ET_DYN, zero Linux/glibc deps), and optionally
-# signs `target/bundles/servo.pkg` via `pkgmake`.
-#
-# Usage:
-#   ./servo/tools/build.sh [--debug|--release] [--bundle]
 set -euo pipefail
 
 SERVO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -41,12 +32,20 @@ BINDGEN_VENDOR="$WS/target/servo-vendor/bindgen"
 SQLITE_VENDOR="$WS/target/servo-vendor/libsqlite3-sys"
 
 if [ ! -x "$LLVM_BIN/clang" ] || [ ! -d "$SYSROOT/include" ]; then
-  echo "error: Silica LLVM/sysroot not found ($LLVM_BIN / $SYSROOT); run ./tools/init.sh first" >&2
+  echo "error: the compiler and the C library for Silica are not in $LLVM_BIN and $SYSROOT" >&2
   exit 1
 fi
 
-# Materialize patched upstream crates inside disposable target/ without storing
-# their source in git. The copy is rebuilt whenever its patch changes.
+handed() {
+  local tool
+  tool=$(command -v "${!1:-}") || { echo "error: $1 must name $2" >&2; return 1; }
+  realpath -s "$tool"
+}
+SILICA_CARGO=$(handed SILICA_CARGO "the cargo that builds for Silica")
+if [ "$DO_BUNDLE" -eq 1 ]; then
+  SILICA_PKGMAKE=$(handed SILICA_PKGMAKE "pkgmake, which signs a package")
+fi
+
 prepare_crate() {
   local crate="$1" version="$2" patch_file="$3" out="$4" src
   cmp -s "$patch_file" "$out/.silica-patched" && return
@@ -78,14 +77,13 @@ if [ "$PROFILE" = "release" ]; then
   OUT_SUBDIR="release"
 fi
 
-# Servo's own default features, without the gamepads Silica has no driver for.
 FEATURES="bundled,default_tooling,js_jit,max_log_level,multiprocess,servo/default_web_features,webgl,webgpu,webxr"
 
 echo "[servo] building servoshell ($TARGET, profile=$PROFILE)..."
 (
   cd "$SERVO_DIR"
   CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
-    "$WS/os/tools/silica-cargo.sh" build \
+    "$SILICA_CARGO" build \
       --target "$TARGET" \
       "${CARGO_PROFILE_ARGS[@]}" \
       --config "patch.crates-io.mozjs_sys.path=\"$MOZJS_VENDOR\"" \
@@ -117,12 +115,9 @@ fi
 echo "[servo] built -> $BIN ($(ls -lh "$BIN" | awk '{print $5}'))"
 
 if [ "$DO_BUNDLE" -eq 1 ]; then
-  # Built here, so that what signs is what the checkout says.
-  PKGMAKE="$WS/target/host-tools/release/pkgmake"
-  (cd "$WS/os" && RUSTC_WRAPPER="" CARGO_TARGET_DIR="$WS/target/host-tools" cargo build --release -q -p silica-host --bin pkgmake)
   SEED="${SILICA_BOOT_SEED:-$WS/target/keys/boot.seed}"
   if [ ! -f "$SEED" ]; then
-    echo "error: no signing seed at $SEED: ./tools/boot.sh --system makes one" >&2
+    echo "error: no signing seed at $SEED: SILICA_BOOT_SEED names one" >&2
     exit 1
   fi
   BUNDLE_DIR="$WS/target/bundles/servo.pkg"
@@ -135,14 +130,12 @@ if [ "$DO_BUNDLE" -eq 1 ]; then
   fi
   cp "$SERVO_DIR/silica-app.toml" "$STAGE/silica-app.toml"
   cp -a "$SERVO_DIR/resources/." "$STAGE/resources/"
-  # What decodes video and sound is a program of its own, which is given
-  # nothing but the stream: built here for the same reason.
   echo "[servo] building media-decoder..."
   (cd "$WS/media" && CARGO_TARGET_DIR="$WS/target/media-target" \
-    "$WS/os/tools/silica-cargo.sh" build --release --target "$TARGET" -p media-decoder)
+    "$SILICA_CARGO" build --release --target "$TARGET" -p media-decoder)
   cp "$WS/target/media-target/$TARGET/release/media-decoder" "$STAGE/media-decoder.elf"
   cp -a "$STAGE/." "$BUNDLE_DIR/files/"
-  "$PKGMAKE" keys "$SEED" "$BUNDLE_DIR/pkg.keys"
-  "$PKGMAKE" bundle "$SEED" servo "$STAGE" "$BUNDLE_DIR/manifest" "$BUNDLE_DIR/sig"
+  "$SILICA_PKGMAKE" keys "$SEED" "$BUNDLE_DIR/pkg.keys"
+  "$SILICA_PKGMAKE" bundle "$SEED" servo "$STAGE" "$BUNDLE_DIR/manifest" "$BUNDLE_DIR/sig"
   echo "[servo] signed pkgstore bundle written to $BUNDLE_DIR"
 fi
